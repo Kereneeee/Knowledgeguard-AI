@@ -1,34 +1,24 @@
-"""
-【設計說明】:
+r"""
 KnowledgeGuard AI — System 1 核心流程（Gemini 免費版）
 故意保持簡單、不修錯：AI 犯的錯就是期中 AI Flaw 的素材。
 
-【執行步驟】:
-1.建虛擬環境&裝套件：
-    python -m venv .venv
-    .venv\Scripts\activate
+安裝（在已啟動 .venv 的終端機）：
     pip install pymupdf python-docx chromadb sentence-transformers openai
-2.設定 API key（每次開新終端機都要設定）：
-    直接打在終端機就可以了
+設定 API key（每次開新終端機都要設定）：
     $env:GEMINI_API_KEY="你的key"
-3.命令列測試：
+命令列測試：
     python kg_core.py test_docs\a.txt test_docs\b.txt test_docs\c.txt
-    如果成功的話就會跑出比對結果醬子
-4.給 Streamlit 隊友用的介面：
+跑答案表的 10 組測試：
+    python run_tests.py
+給 Streamlit 隊友用的介面：
     analyze([(檔名, bytes), ...]) -> list[dict]
-    
-【補充說明】
-因為要進行AI分析所以會需要用到API Key，
-目前我找到的免費API Key是Google ai studio的，
-可以用免費版的Gemini模型。
-API Key有用量限制，所以大家在測試的時候記得要申請自己的API Key程式才能跑。
-
 """
 import io
 import os
 import re
 import sys
 import json
+import time
 
 import pymupdf as fitz  # PyMuPDF
 import docx
@@ -40,6 +30,9 @@ EMBED_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"  # 支援中文；在自�
 DIST_THRESHOLD = 0.35   # cosine 距離，越小越像。抓不到結果就調大（例如 0.6）
 TOP_K = 3               # 每段找幾個最像的段落
 MIN_LEN = 15            # 太短的段落（標題、頁碼）丟掉
+MAX_LEN = 800           # 太長的段落再切小，避免整份公告變成一段
+MAX_PAIRS = 15          # 每次最多送幾組給 AI（挑最像的），省免費額度
+CALL_DELAY = 4          # 每次呼叫 AI 間隔幾秒，避免每分鐘次數超過上限
 LLM_MODEL = os.getenv("LLM_MODEL", "gemini-3.1-flash-lite")  # Gemini 免費額度可用
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 RESULT_FILE = "results.json"  # 每次分析的結果會存在這裡，給測試隊友寫 Verification Log
@@ -58,20 +51,40 @@ def read_file(name: str, data: bytes) -> str:
 
 
 # ---------- 2. 切段落 ----------
+ARTICLE = r"第[一二三四五六七八九十百\d]+條"            # 法規：第一條、第二條…
+ITEM = r"(?m)^\s*(?:[一二三四五六七八九十]+、|第[一二三四五六七八九十]+章)"  # 公告：一、二、 / 手冊：第一章
+
+
+def _chunk(p: str) -> list[str]:
+    # 段落太長就每 MAX_LEN 字切一刀
+    return [p[i:i + MAX_LEN] for i in range(0, len(p), MAX_LEN)]
+
+
 def split_paragraphs(text: str) -> list[str]:
-    # 規定類文件優先按「第X條」切，否則按空行切
-    if re.search(r"第[一二三四五六七八九十百\d]+條", text):
-        parts = re.split(r"(?=第[一二三四五六七八九十百\d]+條)", text)
+    if re.search(ARTICLE, text):
+        parts = re.split(f"(?={ARTICLE})", text)
+    elif len(re.findall(ITEM, text)) >= 2:
+        parts = re.split(f"(?={ITEM[4:]})", text, flags=re.M)
     else:
         parts = re.split(r"\n\s*\n", text)
     paras = [re.sub(r"\s+", " ", p).strip() for p in parts]
-    return [p for p in paras if len(p) >= MIN_LEN]
+    out = []
+    for p in paras:
+        if len(p) >= MIN_LEN:
+            out.extend(_chunk(p))
+    return out
 
 
 # ---------- 3. 存進向量資料庫 ----------
+_ef = None
+
+
 def build_index(docs: list[tuple[str, bytes]]):
+    global _ef
     client = chromadb.Client()  # 存在記憶體，每次重來；Demo 夠用
-    ef = embedding_functions.SentenceTransformerEmbeddingFunction(model_name=EMBED_MODEL)
+    if _ef is None:  # 模型只載入一次，跑多組測試比較快
+        _ef = embedding_functions.SentenceTransformerEmbeddingFunction(model_name=EMBED_MODEL)
+    ef = _ef
     try:
         client.delete_collection("knowledgeguard")
     except Exception:
@@ -112,7 +125,10 @@ def find_candidate_pairs(col) -> list[dict]:
             pairs.append({"a": {"id": pid, "text": text, **meta},
                           "b": {"id": qid, "text": qtext, **qmeta},
                           "distance": round(dist, 3)})
-    return pairs
+    pairs.sort(key=lambda p: p["distance"])  # 最像的排前面
+    if len(pairs) > MAX_PAIRS:
+        print(f"  共 {len(pairs)} 組，只送最像的 {MAX_PAIRS} 組給 AI")
+    return pairs[:MAX_PAIRS]
 
 
 # ---------- 5. 丟給 AI 判斷 ----------
@@ -129,9 +145,34 @@ PROMPT = """你是學校規定審查助手。比較以下兩段規定，判斷�
 # 所以版本混淆、prompt injection 這些錯會自然出現。不要在這裡修。
 
 _client = None
+CACHE_FILE = "llm_cache.json"  # 問過 AI 的答案都存在這裡，中斷後重跑不會重複花額度
+_cache = None
+
+
+def _load_cache() -> dict:
+    global _cache
+    if _cache is None:
+        try:
+            with open(CACHE_FILE, encoding="utf-8") as f:
+                _cache = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            _cache = {}
+    return _cache
 
 
 def call_llm(prompt: str) -> str:
+    cache = _load_cache()
+    key = f"{LLM_MODEL}\n{prompt}"
+    if key in cache:  # 這題之前問過了，直接用存好的答案
+        return cache[key]
+    answer = _ask_gemini(prompt)
+    cache[key] = answer
+    with open(CACHE_FILE, "w", encoding="utf-8") as f:
+        json.dump(cache, f, ensure_ascii=False)
+    return answer
+
+
+def _ask_gemini(prompt: str) -> str:
     global _client
     if _client is None:
         from openai import OpenAI
@@ -139,13 +180,31 @@ def call_llm(prompt: str) -> str:
         if not key:
             raise RuntimeError('找不到 API key，請先在終端機執行：$env:GEMINI_API_KEY="你的key"')
         _client = OpenAI(api_key=key, base_url=GEMINI_BASE_URL)
-    resp = _client.chat.completions.create(
-        model=LLM_MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        response_format={"type": "json_object"},
-        temperature=0,
-    )
-    return resp.choices[0].message.content
+    tries = 5
+    for attempt in range(tries):
+        try:
+            time.sleep(CALL_DELAY)
+            resp = _client.chat.completions.create(
+                model=LLM_MODEL,
+                messages=[{"role": "user", "content": prompt}],
+                response_format={"type": "json_object"},
+                temperature=0,
+            )
+            return resp.choices[0].message.content
+        except Exception as e:
+            msg = str(e)
+            if attempt < tries - 1 and any(c in msg for c in ("429", "500", "503", "Connection")):
+                # 429 = 次數超過上限；500/503 = Google 伺服器太忙；Connection = 網路斷線。等一下再試
+                wait = 30 * (attempt + 1)
+                print(f"  Gemini 暫時無法使用（{msg[:40]}…），等 {wait} 秒再試（第 {attempt + 1} 次）")
+                time.sleep(wait)
+                continue
+            print("\n  Gemini 一直無法使用。已經問過的題目都存好了，晚點重新執行會從這裡接著跑。")
+            if "429" in msg:
+                print("  （429 通常代表今天的免費額度用完了，可以明天再跑，或改用其他模型）")
+            if "Connection" in msg:
+                print("  （連不到 Google：請確認電腦有連上網路，或換一個網路再試）")
+            raise
 
 
 def judge_pair(pair: dict) -> dict:
@@ -159,10 +218,14 @@ def judge_pair(pair: dict) -> dict:
 
 
 # ---------- 給網頁用的總入口 ----------
-def analyze(docs: list[tuple[str, bytes]]) -> list[dict]:
+def analyze(docs: list[tuple[str, bytes]], result_file: str = RESULT_FILE) -> list[dict]:
     col = build_index(docs)
-    results = [judge_pair(p) for p in find_candidate_pairs(col)]
-    with open(RESULT_FILE, "w", encoding="utf-8") as f:
+    pairs = find_candidate_pairs(col)
+    results = []
+    for i, p in enumerate(pairs, 1):
+        print(f"  AI 判斷中 {i}/{len(pairs)}")
+        results.append(judge_pair(p))
+    with open(result_file, "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=2)
     return results
 
