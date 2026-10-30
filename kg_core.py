@@ -1,4 +1,4 @@
-r"""
+"""
 KnowledgeGuard AI — System 1 核心流程（Gemini 免費版）
 故意保持簡單、不修錯：AI 犯的錯就是期中 AI Flaw 的素材。
 
@@ -29,9 +29,9 @@ from chromadb.utils import embedding_functions
 EMBED_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"  # 支援中文；在自己電腦跑，免費
 DIST_THRESHOLD = 0.35   # cosine 距離，越小越像。抓不到結果就調大（例如 0.6）
 TOP_K = 3               # 每段找幾個最像的段落
-MIN_LEN = 15            # 太短的段落（標題、頁碼）丟掉
+MIN_LEN = 15  # 太短的段落（標題、頁碼）丟掉
 MAX_LEN = 800           # 太長的段落再切小，避免整份公告變成一段
-MAX_PAIRS = 15          # 每次最多送幾組給 AI（挑最像的），省免費額度
+MAX_PAIRS = 5          # 每次最多送幾組給 AI（挑最像的），省免費額度
 CALL_DELAY = 4          # 每次呼叫 AI 間隔幾秒，避免每分鐘次數超過上限
 LLM_MODEL = os.getenv("LLM_MODEL", "gemini-3.1-flash-lite")  # Gemini 免費額度可用
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
@@ -106,25 +106,31 @@ def build_index(docs: list[tuple[str, bytes]]):
 # ---------- 4. 找「很像、可能在講同一件事」的段落對 ----------
 def find_candidate_pairs(col) -> list[dict]:
     all_items = col.get()
-    seen, pairs = set(), []
+    items_by_doc = {}
     for pid, text, meta in zip(all_items["ids"], all_items["documents"], all_items["metadatas"]):
-        others = col.get(where={"doc": {"$ne": meta["doc"]}})["ids"]
-        if not others:
+        items_by_doc.setdefault(meta["doc"], []).append((pid, text, meta))
+
+    seen, pairs = set(), []
+    for doc, source_items in items_by_doc.items():
+        other_count = len(all_items["ids"]) - len(source_items)
+        if not other_count:
             continue
-        res = col.query(query_texts=[text], n_results=min(TOP_K, len(others)),
-                        where={"doc": {"$ne": meta["doc"]}})  # 只跟別份文件比
-        for qid, qtext, qmeta, dist in zip(res["ids"][0], res["documents"][0],
-                                           res["metadatas"][0], res["distances"][0]):
-            key = tuple(sorted([pid, qid]))
-            if key in seen:
-                continue
-            seen.add(key)
-            print(f"  距離 {dist:.3f}：{pid} <-> {qid}")  # 用來調 DIST_THRESHOLD
-            if dist > DIST_THRESHOLD:
-                continue
-            pairs.append({"a": {"id": pid, "text": text, **meta},
-                          "b": {"id": qid, "text": qtext, **qmeta},
-                          "distance": round(dist, 3)})
+        res = col.query(query_texts=[text for _, text, _ in source_items],
+                        n_results=min(TOP_K, other_count),
+                        where={"doc": {"$ne": doc}})  # 只跟別份文件比
+        for (pid, text, meta), qids, qtexts, qmetas, distances in zip(
+                source_items, res["ids"], res["documents"], res["metadatas"], res["distances"]):
+            for qid, qtext, qmeta, dist in zip(qids, qtexts, qmetas, distances):
+                key = tuple(sorted([pid, qid]))
+                if key in seen:
+                    continue
+                seen.add(key)
+                print(f"  距離 {dist:.3f}：{pid} <-> {qid}")  # 用來調 DIST_THRESHOLD
+                if dist > DIST_THRESHOLD:
+                    continue
+                pairs.append({"a": {"id": pid, "text": text, **meta},
+                              "b": {"id": qid, "text": qtext, **qmeta},
+                              "distance": round(dist, 3)})
     pairs.sort(key=lambda p: p["distance"])  # 最像的排前面
     if len(pairs) > MAX_PAIRS:
         print(f"  共 {len(pairs)} 組，只送最像的 {MAX_PAIRS} 組給 AI")
@@ -132,19 +138,27 @@ def find_candidate_pairs(col) -> list[dict]:
 
 
 # ---------- 5. 丟給 AI 判斷 ----------
-PROMPT = """你是學校規定審查助手。比較以下兩段規定，判斷它們的關係。
+PROMPT = """你是一個文件比對助手。以下是兩段來自不同文件的文字，請判斷它們的關係。
 
-段落 A（{doc_a}）：
+【文件 A：{file_a}】
 {text_a}
 
-段落 B（{doc_b}）：
+【文件 B：{file_b}】
 {text_b}
 
-只回傳 JSON：{{"type": "Contradiction|Outdated|Ambiguous|OK", "reason": "一句話理由"}}"""
-# 注意：System 1 故意直接把原文塞進 prompt、也不給日期資訊，
-# 所以版本混淆、prompt injection 這些錯會自然出現。不要在這裡修。
+請從以下五種結果中選擇一種：
+- Consistent：兩段內容一致或不衝突
+- Contradiction：兩段內容互相矛盾
+- Outdated：其中一段是舊版，已被另一段取代
+- Ambiguous：內容寫得不明確，無法判斷
+- Insufficient：資訊不足，無法判斷
+
+authoritative 只能填寫 doc_a、doc_b 或 unknown。只有文字能支持權威性判斷時才選擇 doc_a 或 doc_b，否則填寫 unknown。
+只輸出 JSON，不要輸出其他文字，格式如下：
+{{"topic": "這兩段在講什麼", "result": "五種結果之一", "authoritative": "doc_a 或 doc_b 或 unknown", "reason": "一兩句理由", "suggestion": "哪份需要修正或下架"}}"""
 
 _client = None
+_last_llm_request_at = None
 CACHE_FILE = "llm_cache.json"  # 問過 AI 的答案都存在這裡，中斷後重跑不會重複花額度
 _cache = None
 
@@ -173,7 +187,7 @@ def call_llm(prompt: str) -> str:
 
 
 def _ask_gemini(prompt: str) -> str:
-    global _client
+    global _client, _last_llm_request_at
     if _client is None:
         from openai import OpenAI
         key = os.getenv("GEMINI_API_KEY")
@@ -183,7 +197,12 @@ def _ask_gemini(prompt: str) -> str:
     tries = 5
     for attempt in range(tries):
         try:
-            time.sleep(CALL_DELAY)
+            while _last_llm_request_at is not None:
+                wait = CALL_DELAY - (time.monotonic() - _last_llm_request_at)
+                if wait <= 0:
+                    break
+                time.sleep(wait)
+            _last_llm_request_at = time.monotonic()
             resp = _client.chat.completions.create(
                 model=LLM_MODEL,
                 messages=[{"role": "user", "content": prompt}],
@@ -208,12 +227,26 @@ def _ask_gemini(prompt: str) -> str:
 
 
 def judge_pair(pair: dict) -> dict:
-    raw = call_llm(PROMPT.format(doc_a=pair["a"]["doc"], text_a=pair["a"]["text"],
-                                 doc_b=pair["b"]["doc"], text_b=pair["b"]["text"]))
+    raw = call_llm(PROMPT.format(file_a=pair["a"]["doc"], text_a=pair["a"]["text"],
+                                 file_b=pair["b"]["doc"], text_b=pair["b"]["text"]))
     try:
         verdict = json.loads(raw)
     except (json.JSONDecodeError, TypeError):
-        verdict = {"type": "ParseError", "reason": str(raw)[:200]}
+        verdict = {
+            "topic": "無法解析判斷主題",
+            "result": "Insufficient",
+            "authoritative": "unknown",
+            "reason": f"AI 回覆不是有效 JSON，需人工確認：{str(raw)[:200]}",
+            "suggestion": "請重新分析或人工檢查這兩段內容。",
+        }
+    allowed_results = {"Consistent", "Contradiction", "Outdated", "Ambiguous", "Insufficient"}
+    if not isinstance(verdict, dict) or verdict.get("result") not in allowed_results:
+        raise ValueError(f"AI 回覆缺少有效的 result 欄位：{raw!r}")
+    if verdict.get("authoritative") not in {"doc_a", "doc_b", "unknown"}:
+        raise ValueError(f"AI 回覆缺少有效的 authoritative 欄位：{raw!r}")
+    for field in ("topic", "reason", "suggestion"):
+        if not isinstance(verdict.get(field), str) or not verdict[field].strip():
+            raise ValueError(f"AI 回覆缺少有效的 {field} 欄位：{raw!r}")
     return {**pair, **verdict}
 
 
@@ -239,6 +272,6 @@ if __name__ == "__main__":
     results = analyze(files)
     print(f"\n送給 AI 判斷 {len(results)} 組，結果：")
     for r in results:
-        print(f"[{r['type']}] {r['a']['id']}  <->  {r['b']['id']}  (dist={r['distance']})")
+        print(f"[{r['result']}] {r['a']['id']}  <->  {r['b']['id']}  (dist={r['distance']})")
         print("   ", r["reason"])
     print(f"\n結果已存到 {RESULT_FILE}")

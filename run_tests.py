@@ -78,10 +78,12 @@ def summarize(results: list[dict]) -> tuple[str, str]:
         return "沒有找到相似段落", "（可把 kg_core.py 的 DIST_THRESHOLD 調大再重跑）"
     counts = {}
     for r in results:
-        counts[r.get("type", "?")] = counts.get(r.get("type", "?"), 0) + 1
+        result = r.get("result", r.get("type", "?"))
+        counts[result] = counts.get(result, 0) + 1
     count_text = "、".join(f"{k} {v}" for k, v in counts.items())
     detail = "\n".join(
-        f"[{r.get('type')}] 段落{r['a']['para']} ↔ 段落{r['b']['para']}：{r.get('reason', '')}"
+        f"[{r.get('result', r.get('type'))}] 段落{r['a']['para']} ↔ 段落{r['b']['para']}："
+        f"{r.get('reason', '')} 建議：{r.get('suggestion', '未提供')}"
         for r in results)
     return count_text, detail
 
