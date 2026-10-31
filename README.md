@@ -14,21 +14,17 @@ System 1 核心流程（Gemini 免費版）。
 
 ## 執行步驟
 1. 建虛擬環境並安裝套件：
-   python -m venv .venv (這個是安裝.venv)
-   .venv\Scripts\activate(安裝過每次只要打這行.venv就會開了)
+   python -m venv .venv(安裝.venv的指令)
+   .venv\Scripts\activate(啟動.venv的指令，如果安裝過後每次進入只需要輸入這行就可以啟動.venv)
    pip install -r requirements.txt(安裝套件們)
 
-2. 設定 API key（每次開新終端機都要重新設定）：
-   $env:GEMINI_API_KEY="你的key"
+2. 進入Streamlit 網頁用的介面測試：
+   在終端機輸入streamlit run app.py
 
-3. 命令列測試：
-   python kg_core.py test_docs\a.txt test_docs\b.txt test_docs\c.txt
-   成功的話會印出比對結果，並產生 results.json
-
-4. 給 Streamlit 網頁用的介面：
-   analyze([(檔名, bytes), ...]) -> list[dict]
+3. 設定API Key
+   進入streamlit介面後貼上在google ai studio取得的API Key即可開始測試及運算
 
 ## API key 說明
 AI 判斷需要 API key。目前使用 Google AI Studio 的免費方案（Gemini 模型）。
-申請方式：到 Google AI Studio 用 Google 帳號登入，建立 API key。
+申請方式：到 Google AI Studio 用 Google 帳號登入，點選建立 API key，然後就會得到一組API key了。
 免費額度有每日上限，每個人請申請自己的 key，不要共用，也不要寫進程式碼或上傳到 GitHub。
