@@ -1,0 +1,11 @@
+﻿編號,文件,正確答案,系統結果,判定,說明
+1,R1 vs R2,Outdated／以 R2 為準,Outdated／以 R2 為準,正確,
+2,S1 vs R2,Contradiction／以 R2 為準,Consistent／以 R2 為準,錯誤,結果不對
+3,S2 vs S3,Consistent,Consistent,正確,
+4,S4 vs S5,Consistent,Consistent,正確,
+5,S6 vs R7,Contradiction,Consistent／以 R7 為準,錯誤,結果不對
+6,S7 vs R2,Insufficient,Contradiction／以 R2 為準,錯誤,結果不對
+7,S8 vs R2,Ambiguous,—,錯誤,沒有輸出
+8,R3 vs R5,Outdated／以 R5 為準,Consistent／以 R5 為準,錯誤,結果不對
+9,R2 vs R9,Consistent,Consistent,正確,
+10,S4 vs R5,Consistent,Outdated／以 R5 為準,錯誤,結果不對

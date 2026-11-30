@@ -3,3 +3,5 @@ python-docx
 chromadb
 sentence-transformers
 openai
+streamlit
+openpyxl
