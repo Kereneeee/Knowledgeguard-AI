@@ -1,0 +1,8 @@
+# 網頁的配色與字型（System 1 的 app.py 也會套用，只影響外觀）
+[theme]
+base = "light"
+primaryColor = "#1D3A5F"            # 主色：深藍，只用在按鈕、選取中的元件
+backgroundColor = "#FFFFFF"         # 背景：白色
+secondaryBackgroundColor = "#F8FAFC" # 第二層背景：冷調淺灰
+textColor = "#101828"               # 內文：深灰黑
+font = "sans serif"

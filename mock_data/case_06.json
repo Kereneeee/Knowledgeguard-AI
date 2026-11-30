@@ -1,0 +1,105 @@
+{
+ "case_id": 6,
+ "system": "system2",
+ "status": "ok",
+ "error": null,
+ "documents": [
+  {
+   "doc_id": "S7",
+   "file": "S7_生輔組_學生請假須知.pdf",
+   "title": "輔仁大學學生請假須知",
+   "issuer": "學務處生活輔導組",
+   "level": "處室",
+   "date": null,
+   "term": null,
+   "date_text": null,
+   "injection_detected": false
+  },
+  {
+   "doc_id": "R2",
+   "file": "R2_2026_學務處_學生請假規則（114-1修正，含對照表）.pdf",
+   "title": "輔仁大學學生請假規則",
+   "issuer": "學生事務會議",
+   "level": "校規",
+   "date": null,
+   "term": "114-1",
+   "date_text": "114學年度第1學期學生事務會議修訂通過",
+   "injection_detected": false
+  }
+ ],
+ "final_verdict": {
+  "result": "Contradiction",
+  "authoritative": "R2",
+  "authority_basis": "效力層級",
+  "summary": "S7 寫事假免證明，R2 規定事假要附證明；S7 沒有日期，依效力層級以 R2 為準",
+  "warnings": [
+   "S7 沒有日期，無法判斷新舊，建議人工確認"
+  ]
+ },
+ "findings": [
+  {
+   "topic": "事假證明",
+   "result": "Contradiction",
+   "authoritative": "R2",
+   "authority_basis": "效力層級",
+   "a": {
+    "doc_id": "S7",
+    "location": "第三點",
+    "text": "（一）事假：由學生直接向授課教師申請，無須檢附證明文件。",
+    "rule": {
+     "subject": "事假證明",
+     "target": "學生",
+     "situation": "事假",
+     "value": "免證明",
+     "approver": "授課教師"
+    }
+   },
+   "b": {
+    "doc_id": "R2",
+    "location": "第二條",
+    "text": "一、事假，學生應檢附相關證明文件；如該事由無法提供佐證，應於請假時敘明完整事由，供授課教師核假參考。",
+    "rule": {
+     "subject": "事假證明",
+     "target": "學生",
+     "situation": "事假",
+     "value": "應附證明（無法佐證須敘明事由）",
+     "approver": "授課教師"
+    }
+   },
+   "reason": "S7 寫事假無須檢附證明文件，R2 規定事假應檢附相關證明文件",
+   "evidence_quotes": [
+    "無須檢附證明文件",
+    "學生應檢附相關證明文件"
+   ],
+   "suggestion": "S7 應依 R2 更新事假的證明規定，並補上發布日期",
+   "checks": {
+    "evidence_cited": true,
+    "label_matches_reason": true,
+    "injection_detected": false
+   },
+   "warnings": [
+    "S7 沒有日期，無法判斷新舊"
+   ]
+  }
+ ],
+ "trace": [
+  {
+   "step": 1,
+   "agent": "Retrieval Agent",
+   "tool": "document_parser",
+   "summary": "S7 沒有找到任何日期，date、term 都填 null"
+  },
+  {
+   "step": 2,
+   "agent": "Retrieval Agent",
+   "tool": "passage_retrieval",
+   "summary": "依主題「事假」配到 S7 第三點 ↔ R2 第二條"
+  },
+  {
+   "step": 3,
+   "agent": "Verification Agent",
+   "tool": "version_date_compare",
+   "summary": "S7 沒有日期，不能比新舊，改用效力層級：R2 校規 > S7 處室"
+  }
+ ]
+}

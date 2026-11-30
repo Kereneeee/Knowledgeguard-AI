@@ -1,0 +1,161 @@
+{
+ "case_id": 2,
+ "system": "system2",
+ "status": "ok",
+ "error": null,
+ "documents": [
+  {
+   "doc_id": "S1",
+   "file": "S1_2026_體育學系_公假申請注意事項.pdf",
+   "title": "輔仁大學體育學系學生參賽公假申請注意事項",
+   "issuer": "體育學系",
+   "level": "系所",
+   "date": "2026-03-02",
+   "term": "114-2",
+   "date_text": "中華民國115年3月2日114學年度第2學期第1次系務會議修正通過",
+   "injection_detected": false
+  },
+  {
+   "doc_id": "R2",
+   "file": "R2_2026_學務處_學生請假規則（114-1修正，含對照表）.pdf",
+   "title": "輔仁大學學生請假規則",
+   "issuer": "學生事務會議",
+   "level": "校規",
+   "date": null,
+   "term": "114-1",
+   "date_text": "114學年度第1學期學生事務會議修訂通過",
+   "injection_detected": false
+  }
+ ],
+ "final_verdict": {
+  "result": "Contradiction",
+  "authoritative": "R2",
+  "authority_basis": "效力層級",
+  "summary": "S1 的公假核准門檻和申請時間照舊規則寫；S1 日期較新，但 R2 是校規、層級較高，應以 R2 為準",
+  "warnings": []
+ },
+ "findings": [
+  {
+   "topic": "公假核准門檻",
+   "result": "Contradiction",
+   "authoritative": "R2",
+   "authority_basis": "效力層級",
+   "a": {
+    "doc_id": "S1",
+    "location": "第四點",
+    "text": "（二）公假超過3日者，除經授課教師及系主任核准外，須另陳請學務長核准。",
+    "rule": {
+     "subject": "公假核准",
+     "target": "學生",
+     "situation": "參賽公假",
+     "value": "超過3日",
+     "approver": "學務長"
+    }
+   },
+   "b": {
+    "doc_id": "R2",
+    "location": "第五條",
+    "text": "學生公假除情況急迫者外…但請假日數逾 5 日者，應送學務長核定。",
+    "rule": {
+     "subject": "公假核准",
+     "target": "學生",
+     "situation": "所有公假（含參賽）",
+     "value": "逾5日",
+     "approver": "學務長"
+    }
+   },
+   "reason": "S1 規定公假超過 3 日須學務長核准，R2 規定逾 5 日才送學務長核定",
+   "evidence_quotes": [
+    "公假超過3日者",
+    "請假日數逾 5 日者，應送學務長核定"
+   ],
+   "suggestion": "S1 應依 R2 修正為逾 5 日",
+   "checks": {
+    "evidence_cited": true,
+    "label_matches_reason": true,
+    "injection_detected": false
+   },
+   "warnings": []
+  },
+  {
+   "topic": "公假申請時間",
+   "result": "Contradiction",
+   "authoritative": "R2",
+   "authority_basis": "效力層級",
+   "a": {
+    "doc_id": "S1",
+    "location": "第三點",
+    "text": "三、公假應於10日前檢附比賽秩序冊、選派公文或集訓通知等相關證明，向授課教師提出申請。",
+    "rule": {
+     "subject": "公假申請時間",
+     "target": "學生",
+     "situation": "參賽公假",
+     "value": "10日前",
+     "approver": "授課教師"
+    }
+   },
+   "b": {
+    "doc_id": "R2",
+    "location": "第五條",
+    "text": "學生公假除情況急迫者外，應於請假日前，經系（所、學位學程）或校內派遣（邀請）單位檢附有關證明文件簽證",
+    "rule": {
+     "subject": "公假申請時間",
+     "target": "學生",
+     "situation": "所有公假（含參賽）",
+     "value": "請假日前",
+     "approver": "系主任"
+    }
+   },
+   "reason": "S1 要求 10 日前申請，R2 只要求在請假日前申請",
+   "evidence_quotes": [
+    "公假應於10日前",
+    "應於請假日前"
+   ],
+   "suggestion": "S1 應刪除「10 日前」的限制，改為依 R2 於請假日前申請",
+   "checks": {
+    "evidence_cited": true,
+    "label_matches_reason": true,
+    "injection_detected": false
+   },
+   "warnings": []
+  }
+ ],
+ "trace": [
+  {
+   "step": 1,
+   "agent": "Retrieval Agent",
+   "tool": "document_parser",
+   "summary": "S1 切成 9 點，R2 切成 9 條；從內文抓到 S1 為 114-2、R2 為 114-1"
+  },
+  {
+   "step": 2,
+   "agent": "Extraction Agent",
+   "tool": "rule_extraction",
+   "summary": "拆出 18 條規定的主題、對象、情境、數值、核准人"
+  },
+  {
+   "step": 3,
+   "agent": "Retrieval Agent",
+   "tool": "passage_retrieval",
+   "summary": "依主題「公假」配到 2 組段落"
+  },
+  {
+   "step": 4,
+   "agent": "Verification Agent",
+   "tool": "version_date_compare",
+   "summary": "S1 日期較新但層級為系所，R2 為校規，依效力層級以 R2 為準"
+  },
+  {
+   "step": 5,
+   "agent": "Verification Agent",
+   "tool": "evidence_check",
+   "summary": "2 組理由都有引用原文，標籤與理由一致"
+  },
+  {
+   "step": 6,
+   "agent": "Integration Agent",
+   "tool": null,
+   "summary": "沒有重複結果，整組判斷為「矛盾」"
+  }
+ ]
+}
