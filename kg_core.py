@@ -21,7 +21,6 @@ import json
 import time
 
 import pymupdf as fitz  # PyMuPDF
-import docx
 import chromadb
 from chromadb.utils import embedding_functions
 
@@ -45,6 +44,7 @@ def read_file(name: str, data: bytes) -> str:
         with fitz.open(stream=data, filetype="pdf") as pdf:
             return "\n".join(page.get_text() for page in pdf)
     if ext == "docx":
+        import docx  # 只有讀 Word 檔時才載入，避免 Windows 擋掉 lxml 導致整支程式跑不了
         d = docx.Document(io.BytesIO(data))
         return "\n".join(p.text for p in d.paragraphs)
     return data.decode("utf-8", errors="ignore")
