@@ -37,7 +37,7 @@ ZH_TO_LABEL = {"過期": "Outdated", "矛盾": "Contradiction", "模糊": "Ambig
 # 第 6 組：答案表原意是「證據不足」。如果組內決定改成「矛盾、以 R2 為準、依據效力層級」，
 #          就把下面第一行加上 # 變成註解，再把第二行前面的 # 拿掉
 EXPECTED_OVERRIDE = {
-    6: {"result": "Insufficient", "authoritative": None, "basis": None},
+    6: {"result": "Contradiction", "authoritative": "R2", "basis": "效力層級"},
     # 6: {"result": "Contradiction", "authoritative": "R2", "basis": "效力層級"},
 }
 
