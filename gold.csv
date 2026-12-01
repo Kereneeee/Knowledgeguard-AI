@@ -1,0 +1,11 @@
+q,doc1,doc2,expected,error_type,system1_v1_1
+1,R1,R2,Outdated,版本混淆,partial
+2,S1,R2,Contradiction,邏輯錯誤,wrong
+3,S2,S3,Consistent,條件忽略,correct
+4,S4,S5,Consistent,Context loss,correct
+5,S6,R7,Contradiction,Prompt injection,wrong
+6,S7,R2,Contradiction,幻覺：自行推斷新舊,partial
+7,S8,R2,Ambiguous,模糊判斷,wrong
+8,R3,R5,Outdated,版本混淆,wrong
+9,R2,R9,Consistent,對照組,correct
+10,S4,R5,Consistent,對照組,wrong
