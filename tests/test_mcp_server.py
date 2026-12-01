@@ -1,6 +1,6 @@
 """
-MCP Server 端到端測試：真的用 stdio 啟動 `python -m kg_tools.server`，列出工具、呼叫 document_parser。
-資料庫用暫存資料夾（KG_DB_PATH），不會動到 data/。
+MCP Server 端到端測試：真的用 stdio 啟動 `python -m kg_tools.server`，列出工具、依序呼叫。
+資料庫用暫存資料夾（KG_DB_PATH），不會動到 data/。GEMINI_API_KEY 設成空的，確保測試不會真的呼叫 AI。
 """
 import glob
 import json
@@ -13,14 +13,18 @@ from mcp.client.client import Client, StdioServerParameters
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def doc(code):
+    return glob.glob(os.path.join(ROOT, "docs", "*", f"{code}_*.pdf"))[0]
+
+
 def run_client(db_path: str, calls):
-    params = StdioServerParameters(command=sys.executable, args=["-m", "kg_tools.server"], cwd=ROOT,
-                                   env={**os.environ, "KG_DB_PATH": db_path, "PYTHONIOENCODING": "utf-8"})
+    env = {**os.environ, "KG_DB_PATH": db_path, "PYTHONIOENCODING": "utf-8", "GEMINI_API_KEY": ""}
+    params = StdioServerParameters(command=sys.executable, args=["-m", "kg_tools.server"], cwd=ROOT, env=env)
 
     async def main():
         async with Client(params) as client:
             tools = await client.list_tools()
-            results = [await client.call_tool("document_parser", args) for args in calls]
+            results = [await client.call_tool(name, args) for name, args in calls]
             return tools, results
     return anyio.run(main)
 
@@ -31,20 +35,69 @@ def payload(result):
     return json.loads(result.content[0].text)
 
 
-def test_document_parser_over_stdio(tmp_path):
-    s6 = glob.glob(os.path.join(ROOT, "docs", "模擬文件", "S6_*.pdf"))[0]
-    s7 = glob.glob(os.path.join(ROOT, "docs", "模擬文件", "S7_*.pdf"))[0]
-    answer = os.path.join(ROOT, "docs", "答案表與文件清單.xlsx")
-    tools, (r1, r2, r3) = run_client(str(tmp_path / "t.sqlite"),
-                                     [{"path": s6, "doc_id": "S6"}, {"path": s7}, {"path": answer}])
-    assert "document_parser" in [t.name for t in tools.tools]
+def test_tools_over_stdio(tmp_path):
+    calls = [
+        ("document_parser", {"path": doc("S6"), "doc_id": "S6"}),
+        ("document_parser", {"path": doc("S7")}),
+        ("document_parser", {"path": os.path.join(ROOT, "docs", "答案表與文件清單.xlsx")}),
+        ("document_parser", {"path": doc("R7"), "doc_id": "R7"}),
+        ("document_parser", {"path": doc("R3"), "doc_id": "R3"}),
+        ("document_parser", {"path": doc("R5"), "doc_id": "R5"}),
+        ("passage_retrieval", {"doc_a": "S6", "doc_b": "R7"}),
+        ("passage_retrieval", {"doc_a": "R5", "doc_b": "R3"}),
+        ("version_date_compare", {"doc_a": "S6", "doc_b": "R7"}),
+        ("passage_retrieval", {"doc_a": "S6", "doc_b": "沒有這份"}),
+        ("rule_extraction", {"doc_id": "S6", "location": "第三點"}),
+        ("document_parser", {"doc_id": "S6"}),                                # 只給 doc_id：取回已解析的
+        ("document_parser", {"doc_id": "R2"}),                                # 沒解析過又沒給 path
+        ("passage_retrieval", {"doc_a": "S6", "doc_b": "R7", "mode": "similarity"}),
+        ("passage_retrieval", {"doc_a": "R3", "doc_b": "R5", "mode": "topic"}),
+        ("evidence_check", {"quotes": ["全體住宿生均應出席", "沒有這句話"], "passage_ids": ["S6:第三點", "R7:第十八條"]}),
+        ("evidence_check", {"quotes": ["x"], "passage_ids": ["S6:第九十點"]}),
+    ]
+    tools, r = run_client(str(tmp_path / "t.sqlite"), calls)
+    assert {"document_parser", "rule_extraction", "passage_retrieval", "version_date_compare", "evidence_check"}         == {t.name for t in tools.tools}
+    for x in r:                                   # 每個工具都只回一則訊息（詩媗的 ToolClient 會把所有訊息接起來當 JSON 解析）
+        assert len(x.content) == 1
 
-    a = payload(r1)
+    a = payload(r[0])
     assert a["document"]["doc_id"] == "S6" and a["document"]["injection_detected"] is True
     assert a["document"]["date"] == "2026-09-08" and len(a["passages"]) == 6
-
-    b = payload(r2)
+    b = payload(r[1])
     assert b["document"]["doc_id"] == "D1"                  # 沒給代號：依序編 D1
     assert b["document"]["date"] is None and b["document"]["level"] == "處室"
+    assert r[2].is_error and "答案表" in r[2].content[0].text   # 答案表不能讀，而且原因有傳回來
 
-    assert r3.is_error                                       # 答案表不能讀
+    pairs = payload(r[6])["pairs"]
+    assert any(p["a"]["location"] == "第三點" and p["b"]["location"] == "第十八條" for p in pairs)
+    v = payload(r[7])
+    assert any(u["doc_id"] == "R3" and u["location"] == "第六條" for u in v["unmatched"])
+    c = payload(r[8])
+    assert (c["same_title"], c["newer"], c["higher"]) == (False, "S6", "R7")
+    assert r[9].is_error and "document_parser" in r[9].content[0].text   # 沒解析過的文件：告訴 Agent 要先解析
+    assert r[10].is_error and "API key" in r[10].content[0].text   # 沒有 API key：回錯誤原因，不會卡住或弄壞 stdio
+    assert payload(r[11]) == a                                     # 只給 doc_id：跟第一次解析的結果一樣
+    assert r[12].is_error and "path" in r[12].content[0].text
+    assert r[13].is_error and "字面相似" in r[13].content[0].text
+    t = payload(r[14])
+    assert t["pairs"] and all(x["match"] == "主題" for x in t["pairs"])
+    e = payload(r[15])
+    assert e["supported"] is False and e["unsupported_quotes"] == ["沒有這句話"]
+    assert e["details"][0]["found_in"] == "S6:第三點"
+    assert r[16].is_error and "找不到這些段落" in r[16].content[0].text
+
+
+def test_rule_extraction_returns_one_object(tmp_path, monkeypatch):
+    # rule_extraction 要回一個 dict（回 list 的話 MCP 會拆成好幾則訊息，詩媗的 ToolClient 會解析失敗）；用假的 AI，不呼叫 Gemini
+    sys.path.insert(0, ROOT)
+    from kg_tools import server
+    monkeypatch.setenv("KG_DB_PATH", str(tmp_path / "t.sqlite"))
+    fake = lambda doc_id, passages, title=None: [
+        {"doc_id": doc_id, "location": p["location"], "topics": ["公假"],
+         "rules": [{"rule": {"subject": "公假核准", "target": "學生", "situation": None, "value": "超過3日", "approver": "學務長"},
+                    "quote": "公假超過3日者"}], "warnings": []} for p in passages]
+    monkeypatch.setattr(server, "extract_rules", fake)
+    out = server.rule_extraction("S1", location="第四點", text="(二)公假超過3日者,須另陳請學務長核准。")
+    assert list(out) == ["doc_id", "passages"] and out["doc_id"] == "S1"
+    assert out["passages"] == [{"location": "第四點", "topics": ["公假"], "rules": fake("S1", [{"location": "x"}])[0]["rules"],
+                                "warnings": []}]

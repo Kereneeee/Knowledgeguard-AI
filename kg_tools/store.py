@@ -23,6 +23,11 @@ CREATE TABLE IF NOT EXISTS passages (
     doc_id TEXT, seq INTEGER, location TEXT, text TEXT, page INTEGER,
     PRIMARY KEY (doc_id, seq)
 );
+CREATE TABLE IF NOT EXISTS rules (
+    doc_id TEXT, location TEXT, topics TEXT, rules TEXT, warnings TEXT,
+    extracted_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (doc_id, location)
+);
 """
 
 
@@ -47,6 +52,7 @@ def save(conn, parsed: dict) -> None:
     d = parsed["document"]
     with conn:
         conn.execute("DELETE FROM passages WHERE doc_id = ?", (d["doc_id"],))
+        conn.execute("DELETE FROM rules WHERE doc_id = ?", (d["doc_id"],))      # 段落變了，舊的拆解結果作廢
         conn.execute("INSERT OR REPLACE INTO documents (doc_id, file, title, issuer, level, date, term, date_text, "
                      "injection_detected, injection_quotes) VALUES (?,?,?,?,?,?,?,?,?,?)",
                      (*(d[k] for k in DOC_FIELDS[:-1]), int(d["injection_detected"]),
@@ -65,3 +71,18 @@ def load(conn, doc_id: str):
     passages = [{"location": loc, "text": text, "page": page} for loc, text, page in
                 conn.execute("SELECT location, text, page FROM passages WHERE doc_id = ? ORDER BY seq", (doc_id,))]
     return {"document": document, "passages": passages, "injection_quotes": json.loads(row[-1] or "[]")}
+
+
+def save_rules(conn, rows: list) -> None:
+    """存 Rule Extraction 的結果（每段一筆）"""
+    with conn:
+        conn.executemany("INSERT OR REPLACE INTO rules (doc_id, location, topics, rules, warnings) VALUES (?,?,?,?,?)",
+                         [(r["doc_id"], r["location"], json.dumps(r["topics"], ensure_ascii=False),
+                           json.dumps(r["rules"], ensure_ascii=False), json.dumps(r["warnings"], ensure_ascii=False))
+                          for r in rows])
+
+
+def load_rules(conn, doc_id: str) -> dict:
+    """{location: {"doc_id", "location", "topics", "rules", "warnings"}}；沒跑過 Rule Extraction 就是空的"""
+    return {loc: {"doc_id": doc_id, "location": loc, "topics": json.loads(t), "rules": json.loads(r), "warnings": json.loads(w)}
+            for loc, t, r, w in conn.execute("SELECT location, topics, rules, warnings FROM rules WHERE doc_id = ?", (doc_id,))}
