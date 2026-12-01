@@ -2,3 +2,6 @@
 __pycache__/
 results.json
 .env
+
+data/
+.pytest_cache/

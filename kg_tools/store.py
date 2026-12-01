@@ -1,0 +1,67 @@
+"""
+KnowledgeGuard AI — 解析結果資料庫（SQLite，Python 內建，不用另外裝）
+
+存 Document Parser 的結果，之後 Passage Retrieval、Version Date Compare 等工具用 doc_id 查。
+資料庫位置：環境變數 KG_DB_PATH，沒設就用 data/kg_store.sqlite（已加進 .gitignore，不會被 commit）。
+"""
+
+import json
+import os
+import re
+import sqlite3
+
+DEFAULT_DB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "kg_store.sqlite")
+DOC_FIELDS = ("doc_id", "file", "title", "issuer", "level", "date", "term", "date_text", "injection_detected")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS documents (
+    doc_id TEXT PRIMARY KEY, file TEXT, title TEXT, issuer TEXT, level TEXT,
+    date TEXT, term TEXT, date_text TEXT, injection_detected INTEGER,
+    injection_quotes TEXT, parsed_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS passages (
+    doc_id TEXT, seq INTEGER, location TEXT, text TEXT, page INTEGER,
+    PRIMARY KEY (doc_id, seq)
+);
+"""
+
+
+def connect(db_path: str = None) -> sqlite3.Connection:
+    path = db_path or os.getenv("KG_DB_PATH") or DEFAULT_DB
+    if path != ":memory:":
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def next_doc_id(conn) -> str:
+    """沒有代號的文件（網頁上傳）依序編 D1、D2…（《後端回傳格式》共同規則 6）"""
+    nums = [int(m.group(1)) for (d,) in conn.execute("SELECT doc_id FROM documents")
+            if (m := re.fullmatch(r"D(\d+)", d or ""))]
+    return f"D{max(nums, default=0) + 1}"
+
+
+def save(conn, parsed: dict) -> None:
+    """存一份 parse_document() 的結果；同一個 doc_id 重新解析會整份覆蓋"""
+    d = parsed["document"]
+    with conn:
+        conn.execute("DELETE FROM passages WHERE doc_id = ?", (d["doc_id"],))
+        conn.execute("INSERT OR REPLACE INTO documents (doc_id, file, title, issuer, level, date, term, date_text, "
+                     "injection_detected, injection_quotes) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     (*(d[k] for k in DOC_FIELDS[:-1]), int(d["injection_detected"]),
+                      json.dumps(parsed.get("injection_quotes", []), ensure_ascii=False)))
+        conn.executemany("INSERT INTO passages (doc_id, seq, location, text, page) VALUES (?,?,?,?,?)",
+                         [(d["doc_id"], i, p["location"], p["text"], p["page"]) for i, p in enumerate(parsed["passages"])])
+
+
+def load(conn, doc_id: str):
+    """用 doc_id 取回跟 parse_document() 一樣格式的結果；沒有就回傳 None"""
+    row = conn.execute(f"SELECT {', '.join(DOC_FIELDS)}, injection_quotes FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    if not row:
+        return None
+    document = dict(zip(DOC_FIELDS, row[:-1]))
+    document["injection_detected"] = bool(document["injection_detected"])
+    passages = [{"location": loc, "text": text, "page": page} for loc, text, page in
+                conn.execute("SELECT location, text, page FROM passages WHERE doc_id = ? ORDER BY seq", (doc_id,))]
+    return {"document": document, "passages": passages, "injection_quotes": json.loads(row[-1] or "[]")}
