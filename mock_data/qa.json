@@ -28,13 +28,17 @@
     "confirmed": true
    },
    {
-    "step": "向授課教師辦理請假",
+    "step": "線上請假（學生資訊平台），送授課教師核准；有證明文件就一起上傳",
     "who": "授課教師",
     "basis": {
      "doc_id": "R2",
      "location": "第二條"
     },
-    "confirmed": true
+    "confirmed": true,
+    "link": {
+     "text": "前往學生資訊平台",
+     "url": "https://sis.fju.edu.tw/#/"
+    }
    }
   ],
   "outdated_warnings": [
@@ -149,13 +153,23 @@
   ],
   "next_steps": [
    {
-    "step": "備妥選派公文、比賽秩序冊等證明，填寫公假單",
-    "who": "學生本人",
+    "step": "請系辦（派遣單位）在系統送出公假單，並附上選派公文、比賽秩序冊等證明",
+    "who": "系辦",
     "basis": {
      "doc_id": "R2",
      "location": "第五條"
     },
     "confirmed": true
+   },
+   {
+    "step": "收到 Email 通知後，到學生資訊平台送出公假申請",
+    "who": "學生本人",
+    "basis": null,
+    "confirmed": false,
+    "link": {
+     "text": "前往學生資訊平台",
+     "url": "https://sis.fju.edu.tw/#/"
+    }
    },
    {
     "step": "送所屬系主任核准",
@@ -333,13 +347,17 @@
     "confirmed": true
    },
    {
-    "step": "依系學會流程，在學生資訊入口網線上申請，並附上參賽證明",
-    "who": "學生資訊入口網",
+    "step": "系辦在系統送出公假單後，到學生資訊平台線上申請，並附上參賽證明",
+    "who": "系辦、學生本人",
     "basis": {
      "doc_id": "S8",
      "location": "第四點"
     },
-    "confirmed": true
+    "confirmed": true,
+    "link": {
+     "text": "前往學生資訊平台",
+     "url": "https://sis.fju.edu.tw/#/"
+    }
    },
    {
     "step": "如果不被認定為公假，改依一般請假程序向授課教師請假",
@@ -368,13 +386,23 @@
   ],
   "next_steps": [
    {
-    "step": "請系主管指派並開立證明，再依程序申請公假",
-    "who": "系主任",
+    "step": "請系主管指派，由系辦在系統送出公假單",
+    "who": "系主任、系辦",
     "basis": {
      "doc_id": "R2",
      "location": "第五條"
     },
     "confirmed": true
+   },
+   {
+    "step": "收到 Email 通知後，到學生資訊平台送出公假申請",
+    "who": "學生本人",
+    "basis": null,
+    "confirmed": false,
+    "link": {
+     "text": "前往學生資訊平台",
+     "url": "https://sis.fju.edu.tw/#/"
+    }
    },
    {
     "step": "向系辦詢問系上或學校有沒有出國參加研討會的補助辦法",
@@ -411,13 +439,17 @@
   ],
   "next_steps": [
    {
-    "step": "取得面試通知等證明，用事假向授課教師請假",
+    "step": "取得面試通知等證明，線上請事假（學生資訊平台），送授課教師核准",
     "who": "授課教師",
     "basis": {
      "doc_id": "R2",
      "location": "第二條"
     },
-    "confirmed": true
+    "confirmed": true,
+    "link": {
+     "text": "前往學生資訊平台",
+     "url": "https://sis.fju.edu.tw/#/"
+    }
    },
    {
     "step": "如果撞到考試，附證明向教務處課務組申請，經行政程序簽核",

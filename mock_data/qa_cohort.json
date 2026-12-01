@@ -1,0 +1,222 @@
+[
+ {
+  "question": "英文畢業門檻是多少？",
+  "needs": [
+   "department",
+   "entry_year"
+  ],
+  "ask": {
+   "text": "修業規則依「系所」和「入學學年度」有不同版本，畢業門檻可能不一樣。請問你是哪一系、哪一學年度入學的？",
+   "fields": [
+    {
+     "key": "department",
+     "label": "系所",
+     "options": [
+      "資訊管理學系",
+      "其他系所"
+     ]
+    },
+    {
+     "key": "entry_year",
+     "label": "入學學年度",
+     "options": [
+      "108",
+      "109",
+      "110",
+      "111",
+      "112",
+      "113",
+      "114"
+     ]
+    }
+   ]
+  },
+  "answers": {
+   "資訊管理學系|113": {
+    "status": "ok",
+    "error": null,
+    "coverage": "有規定",
+    "answer": "資管系 113 學年度入學：畢業前至少要考一次英文檢定，成績要達 CEFR B2 高階級，例如 TOEIC 785 分以上。注意：111 學年度入學的版本是 TOEIC 750 分，學長姐講的分數可能跟你的不一樣。",
+    "sources": [
+     {
+      "doc_id": "R26",
+      "location": "第三條",
+      "text": "學生須於畢業前至少參加一次英文檢定考試，且成績應達 CEFR 之 B2 高階級"
+     },
+     {
+      "doc_id": "R26",
+      "location": "第三條",
+      "text": "TOEIC 成績 785 分以上"
+     },
+     {
+      "doc_id": "R26",
+      "location": "第三條",
+      "text": "大三上學期結束前未達前述標準者，須於大四參加管理學院舉辦之"
+     }
+    ],
+    "next_steps": [
+     {
+      "step": "畢業前至少參加一次英文檢定，把成績登錄到學校的檢定系統",
+      "who": "學生本人",
+      "basis": {
+       "doc_id": "R26",
+       "location": "第三條"
+      },
+      "confirmed": true
+     },
+     {
+      "step": "如果到大三上學期結束時還沒考到標準：大四要參加管理學院辦的 8 次英語自學方案測驗，或再考一次英文檢定並達到標準，才能畢業",
+      "who": "管理學院",
+      "basis": {
+       "doc_id": "R26",
+       "location": "第三條"
+      },
+      "confirmed": true
+     }
+    ],
+    "outdated_warnings": []
+   },
+   "資訊管理學系|111": {
+    "status": "ok",
+    "error": null,
+    "coverage": "有規定",
+    "answer": "資管系 111 學年度入學：畢業前至少要考一次英文檢定，成績要達 CEF B2 高階級，相當於 TOEIC 750 分以上。113 學年度入學的版本改成 TOEIC 785 分，但那份不適用你，照 750 分就好。",
+    "sources": [
+     {
+      "doc_id": "R25",
+      "location": "第三條",
+      "text": "學生須於畢業前至少參加一次英文檢定考試"
+     },
+     {
+      "doc_id": "R25",
+      "location": "第三條",
+      "text": "相當於 TOEIC 成績 750分以上"
+     }
+    ],
+    "next_steps": [
+     {
+      "step": "畢業前至少參加一次英文檢定，把成績登錄到學校的檢定系統",
+      "who": "學生本人",
+      "basis": {
+       "doc_id": "R25",
+       "location": "第三條"
+      },
+      "confirmed": true
+     },
+     {
+      "step": "如果到大三上學期結束時還沒考到標準：大四要參加管理學院辦的 8 次英語自學方案測驗，或再考一次英文檢定並達到標準，才能畢業",
+      "who": "管理學院",
+      "basis": {
+       "doc_id": "R25",
+       "location": "第三條"
+      },
+      "confirmed": true
+     }
+    ],
+    "outdated_warnings": []
+   }
+  }
+ },
+ {
+  "question": "畢業總共要修幾學分？",
+  "needs": [
+   "department",
+   "entry_year"
+  ],
+  "ask": {
+   "text": "修業規則依「系所」和「入學學年度」有不同版本，畢業門檻可能不一樣。請問你是哪一系、哪一學年度入學的？",
+   "fields": [
+    {
+     "key": "department",
+     "label": "系所",
+     "options": [
+      "資訊管理學系",
+      "其他系所"
+     ]
+    },
+    {
+     "key": "entry_year",
+     "label": "入學學年度",
+     "options": [
+      "108",
+      "109",
+      "110",
+      "111",
+      "112",
+      "113",
+      "114"
+     ]
+    }
+   ]
+  },
+  "answers": {
+   "資訊管理學系|113": {
+    "status": "ok",
+    "error": null,
+    "coverage": "有規定",
+    "answer": "資管系 113 學年度入學：畢業學分至少 128 學分，其中專業必修 64 學分、本系專業選修至少 10 學分。另外還要通過資訊學科學習能力檢測。",
+    "sources": [
+     {
+      "doc_id": "R26",
+      "location": "第二條",
+      "text": "修滿專業必修課程 64 學分"
+     },
+     {
+      "doc_id": "R26",
+      "location": "第二條",
+      "text": "選修課程五者之學分數，至少 128 學分"
+     }
+    ],
+    "next_steps": [
+     {
+      "step": "到學生資訊系統查自己已修的學分，對照修業規則各類別的學分數",
+      "who": "學生本人",
+      "basis": {
+       "doc_id": "R26",
+       "location": "第二條"
+      },
+      "confirmed": true
+     },
+     {
+      "step": "不確定某門課算哪一類學分，問系辦",
+      "who": "資訊管理學系辦公室",
+      "basis": null,
+      "confirmed": false
+     }
+    ],
+    "outdated_warnings": []
+   },
+   "資訊管理學系|111": {
+    "status": "ok",
+    "error": null,
+    "coverage": "有規定",
+    "answer": "資管系 111 學年度入學：畢業學分至少 128 學分。另外還要通過資訊學科學習能力檢測。",
+    "sources": [
+     {
+      "doc_id": "R25",
+      "location": "第二條",
+      "text": "選修課程五者之學分數，至少 128 學分"
+     }
+    ],
+    "next_steps": [
+     {
+      "step": "到學生資訊系統查自己已修的學分，對照修業規則各類別的學分數",
+      "who": "學生本人",
+      "basis": {
+       "doc_id": "R25",
+       "location": "第二條"
+      },
+      "confirmed": true
+     },
+     {
+      "step": "不確定某門課算哪一類學分，問系辦",
+      "who": "資訊管理學系辦公室",
+      "basis": null,
+      "confirmed": false
+     }
+    ],
+    "outdated_warnings": []
+   }
+  }
+ }
+]

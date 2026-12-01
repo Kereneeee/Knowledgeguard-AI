@@ -9,7 +9,10 @@ KnowledgeGuard AI — System 2 前端（第一版，先用假資料）
     DATA_MODE = "mock"     → 讀 mock_data 資料夾裡的假資料（照「後端回傳格式」寫的）
     DATA_MODE = "backend"  → 呼叫後端 system2.py 的兩個函式（後端做好之後再切換）：
         system2.analyze(docs: list[tuple[檔名, bytes]]) -> dict   回傳格式一（文件檢查）
-        system2.answer(question: str) -> dict                     回傳格式二（學生問答）
+        system2.answer(question: str, profile: dict) -> dict      回傳格式二（學生問答）
+            profile = {"department": "企業管理學系" 或 None, "entry_year": "113" 或 None}
+            答案會因系所、入學年度不同時（例如修業規則），profile 不齊就回傳 status="need_info" 反問學生
+            （示範資料先以資管系為主：111、113 學年度入學兩個版本）
 畫面用自己寫的 HTML／CSS 排版（不是 Streamlit 預設樣式），配色集中在下面的 CSS 變數。
 System 1 的舊網頁 app.py 不動，期末比較時還要用。
 """
@@ -236,8 +239,26 @@ section[data-testid="stSidebar"] [class*="st-key-nav_"] button > div{ justify-co
 .st-key-kgbot button [data-testid="stIconMaterial"]{ font-size:18px !important; }
 .st-key-kgbot button [data-testid="stIconMaterial"]{ color:#fff !important; }
 [data-testid="stPopoverBody"]{ width:420px !important; max-width:92vw; max-height:calc(100vh - 150px); overflow-y:auto; padding:16px 18px !important; border-radius:16px !important; }   /* 視窗不超出螢幕 */
-[data-testid="stPopoverBody"] [data-testid="InputInstructions"]{ display:none; }   /* 拿掉英文的「Press Enter…」提示 */
+[data-testid="stPopoverBody"] [data-testid="InputInstructions"],
+[data-testid="stDialog"] [data-testid="InputInstructions"]{ display:none; }   /* 拿掉英文的「Press Enter…」提示 */
 [data-testid="stBottom"], [data-testid="stBottom"] > div{ background:var(--page) !important; }   /* 學生問答頁底部輸入區跟頁面同色 */
+/* 只用來跑捲動程式的看不見小框，不要佔空間（隱藏後程式照樣會執行） */
+[data-testid="stElementContainer"]:has(> [data-testid="stIFrame"][height="1"]),
+[data-testid="stElementContainer"]:has(iframe[height="1"]){ display:none !important; }
+.st-key-bot_expand button{ padding:4px !important; min-height:0 !important; }
+.st-key-bot_expand button [data-testid="stIconMaterial"]{ font-size:20px !important; color:var(--muted); }
+
+.qa-head{ margin:-4px 0 10px; }
+.qa-head .bot-sub{ font-size:14px; }
+.step-link{ margin-left:10px; font-size:13px; font-weight:700; color:var(--brand) !important; text-decoration:none;
+  background:var(--brand-soft); border:1px solid #D5E0EC; border-radius:999px; padding:2px 10px; white-space:nowrap; }
+.step-link:hover{ border-color:var(--brand); }
+.bot-ask{ font-size:14px; line-height:1.6; color:var(--ink); margin:6px 0 2px; }
+.who-chip{ font-size:13px; color:var(--brand); background:var(--brand-soft); border:1px solid #D5E0EC; border-radius:8px;
+  padding:5px 10px; margin:0 0 8px; display:inline-block; }
+.who-chip span{ color:var(--faint); }
+[class*="st-key-askbox_"]{ background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:10px 14px; }
+[class*="st-key-askbox_"] [data-testid="stWidgetLabel"] p{ font-size:13px !important; color:var(--muted) !important; }
 .bot-hint{ font-size:13.5px; color:var(--faint); margin:2px 0 -6px; }
 /* 小幫手裡的預設問題：像小標籤一樣，點了就直接問 */
 [class*="st-key-botq_"] button{ border-radius:999px !important; border:1px solid #D5E0EC !important; background:var(--brand-soft) !important;
@@ -298,10 +319,43 @@ def check_documents(files=None, case_id=None) -> dict:
     return load_mock_cases()[case_id]                                       # 假資料模式：直接讀那一組
 
 
-def ask_question(question: str) -> dict | None:
+@st.cache_data
+def load_mock_cohort() -> list:
+    # 示範用：答案會因「系所、入學學年度」不同的題目（修業規則）
+    path = os.path.join(MOCK_DIR, "qa_cohort.json")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def mock_cohort_answer(item: dict, profile: dict) -> dict:
+    # 示範模式模擬後端：資料不齊就反問；齊了就找那一系、那一年的答案
+    if not all(profile.get(k) for k in item["needs"]):
+        return {"question": item["question"], "status": "need_info", "error": None, "ask": item["ask"]}
+    key = f'{profile["department"]}|{profile["entry_year"]}'
+    used = {"department": profile["department"], "entry_year": profile["entry_year"]}
+    if key in item["answers"]:
+        return {"question": item["question"], "profile_used": used, **item["answers"][key]}
+    return {"question": item["question"], "status": "ok", "error": None, "profile_used": used,   # 文件庫沒有那一年的修業規則
+            "coverage": "沒有規定",
+            "answer": (f'目前文件庫只有資管系的修業規則，還沒有你系上的。各系的畢業門檻不一樣，系統不能拿資管系的規定回答你。'
+                       if profile["department"] == "其他系所" else
+                       f'文件庫裡還沒有「{profile["department"]}・{profile["entry_year"]} 學年度入學」適用的修業規則，'
+                       f'系統不能拿其他年度的版本回答你，因為不同年度入學的畢業門檻可能不一樣。'),
+            "sources": [], "outdated_warnings": [],
+            "next_steps": [
+                {"step": f'到自己系上的網站下載「適用 {profile["entry_year"]} 學年度入學生」的修業規則', "who": "學生本人", "basis": None, "confirmed": False},
+                {"step": "看不懂或找不到，直接問系辦", "who": f'{profile["department"]}辦公室' if profile["department"] != "其他系所" else "自己系上的系辦", "basis": None, "confirmed": False}]}
+
+
+def ask_question(question: str, profile: dict) -> dict | None:
     if DATA_MODE == "backend":
         import system2
-        return system2.answer(question)
+        return system2.answer(question, profile=profile)
+    item = next((q for q in load_mock_cohort() if q["question"] == question), None)
+    if item:
+        return mock_cohort_answer(item, profile)
     return next((q for q in load_mock_qa() if q["question"] == question), None)  # 假資料只有題庫的題目
 
 
@@ -542,19 +596,24 @@ def render_finding(f: dict, docs: dict, n: int):
 
 # ---------- 4. 分頁二：學生問答（聊天介面） ----------
 def find_answer(question: str):
+    profile = st.session_state["profile"]
     if DATA_MODE == "backend":
-        return ask_question(question), None
-    bank = {q["question"]: q for q in load_mock_qa()}
+        return ask_question(question, profile), None
+    bank = [q["question"] for q in load_mock_cohort()] + [q["question"] for q in load_mock_qa()]
     if question in bank:
-        return bank[question], None
-    close = difflib.get_close_matches(question, list(bank), n=1, cutoff=0.35)  # 示範模式：找題庫裡最像的題目
-    return (bank[close[0]], close[0]) if close else (None, None)
+        return ask_question(question, profile), None
+    close = difflib.get_close_matches(question, bank, n=1, cutoff=0.35)  # 示範模式：找題庫裡最像的題目
+    return (ask_question(close[0], profile), close[0]) if close else (None, None)
 
 
 def answer_html(data: dict, matched: str | None) -> str:
     parts = []
     if matched:                                                   # 示範模式用了最接近的題目，要說清楚
         parts.append(note(f"示範模式沒有即時 AI，以下是題庫中最接近的題目「{esc(matched)}」的回答。", "info", ICON_INFO))
+    used = data.get("profile_used")
+    if used:                                                      # 這題是依學生的系所、入學年度回答的
+        parts.append(f'<div class="who-chip">依 <b>{esc(used["department"])}・{esc(used["entry_year"])} 學年度入學</b> 的規定回答'
+                     f'<span>（不是你的話，到左側「我的身分」修改）</span></div>')
     tone = COVERAGE.get(data.get("coverage"), "gray")
     parts.append(f'<div class="answer"><span class="pill {tone}">{esc(data.get("coverage"))}</span>'
                  f'<p>{esc(data.get("answer"))}</p></div>')
@@ -569,7 +628,11 @@ def answer_html(data: dict, matched: str | None) -> str:
                 tag = f'<span class="tag ok">依據 {esc(b["doc_id"])} {esc(b.get("location") or "")}</span>'
             else:
                 tag = '<span class="tag check">一般做法，請向承辦單位確認</span>'  # 沒有文件依據，避免講得像確定的事實
-            items.append(f'<li><div>{esc(s["step"])}{tag}<div class="who">找：{esc(s.get("who") or "—")}</div></div></li>')
+            link = s.get("link") or {}
+            url = str(link.get("url") or "")
+            go = (f'<a class="step-link" href="{esc(url)}" target="_blank" rel="noopener">{esc(link.get("text") or "前往")} ↗</a>'
+                  if url.startswith("https://") else "")      # 只接受 https 連結，避免奇怪的網址
+            items.append(f'<li><div>{esc(s["step"])}{tag}<div class="who">找：{esc(s.get("who") or "—")}{go}</div></div></li>')
         parts.append(f'<div class="h3">下一步怎麼做</div><ol class="steps">{"".join(items)}</ol>')
     if data.get("sources"):                                       # 回答引用的原文
         srcs = "".join(f'<div class="src"><div class="src-label">{esc(s["doc_id"])}　{esc(s.get("location") or "")}</div>'
@@ -578,20 +641,76 @@ def answer_html(data: dict, matched: str | None) -> str:
     return "".join(parts)
 
 
-def handle_question(question: str):
+def handle_question(question: str, retry: bool = False):
     question = question.strip()
     if not question:
         return
-    st.session_state["chat"].append({"role": "user", "text": question})     # 先記下使用者的問題
+    st.session_state["pending"] = None                                      # 問新問題時，取消上一題的反問
+    chat = st.session_state["chat"]
+    if retry:                                                               # 學生選好身分了：把剛剛的反問換成正式回答
+        if chat and chat[-1].get("ask"):
+            chat.pop()
+    else:
+        chat.append({"role": "user", "text": question})                      # 先記下使用者的問題
     data, matched = find_answer(question)
     if data is None:
         st.session_state["chat"].append({"role": "assistant", "html": note(
-            "示範模式只能回答題庫裡的問題，試試下面建議的題目。後端完成後就能自由提問。", "info", ICON_INFO)})
+            "現在是<b>示範資料</b>，還沒接上真的 AI，所以只能回答準備好的題目（點下面的建議題目試試看）。"
+            "等後端完成、接上 AI 之後，就能自由輸入任何問題。", "info", ICON_INFO)})
+    elif data.get("status") == "need_info":                      # 後端說要先知道學生的系所、入學年度
+        ask = data["ask"]
+        st.session_state["chat"].append({"role": "assistant", "ask": True,                      # 標記這則是反問
+                                         "html": f'<div class="answer"><p>{esc(ask["text"])}</p></div>'})
+        st.session_state["pending"] = {"question": data.get("question") or question, "ask": ask}  # 等學生選好再回答
+        return
     elif data.get("status") == "error":
         st.session_state["chat"].append({"role": "assistant", "html": note(
             f"後端出錯：{esc(data.get('error'))}。請稍後再試。", "red", ICON_ALERT)})
     else:
         st.session_state["chat"].append({"role": "assistant", "html": answer_html(data, matched)})
+
+
+def ask_profile_form(where: str):
+    """機器人反問時，讓學生直接點選系所和入學年度（where 用來區分學生問答頁和小幫手，避免 key 重複）"""
+    pending = st.session_state.get("pending")
+    if not pending:
+        return
+    with st.container(key=f"askbox_{where}"):
+        picked = {}
+        for field in pending["ask"]["fields"]:                  # 每個要問的欄位一排選項
+            default = st.session_state["profile"].get(field["key"])
+            picked[field["key"]] = st.pills(field["label"], field["options"], key=f"ask_{where}_{field['key']}",
+                                            default=default if default in field["options"] else None)
+        ready = all(picked.values())
+        if st.button("用這個身分回答", key=f"ask_{where}_go", type="primary", disabled=not ready, icon=":material/check:"):
+            st.session_state["profile"].update(picked)          # 記住，之後同一類問題就不用再問
+            st.session_state["sync_profile"] = True             # 下次畫面更新時，讓左側選單也顯示這個身分
+            handle_question(pending["question"], retry=True)
+            st.rerun()
+
+
+def save_profile():
+    # 左側選單改了系所或年度：存成目前的身分
+    st.session_state["profile"] = {"department": st.session_state.get("prof_dept"),
+                                   "entry_year": st.session_state.get("prof_year")}
+
+
+def profile_box():
+    """左側「我的身分」：設定一次，之後問修業規則類的問題就不用再被問"""
+    prof = st.session_state["profile"]
+    if prof["department"] and prof["entry_year"]:
+        label = f'{prof["department"].replace("學系", "系")}・{prof["entry_year"]} 入學'   # 例：企業管理系・113 入學
+    else:
+        label = "還沒設定"
+    with st.popover(label, icon=":material/badge:", width="stretch"):
+        show('<div class="bot-hint">設定後，問畢業門檻、學分這類「每系、每年度不同」的問題，會直接用你的身分回答。</div>')
+        depts = ["資訊管理學系", "其他系所"]                    # 這堂課是資管系的課，先以資管系為主
+        years = ["108", "109", "110", "111", "112", "113", "114"]
+        if st.session_state.pop("sync_profile", True):          # 第一次、或在聊天裡選了身分：把選單同步成目前的身分
+            st.session_state["prof_dept"] = prof["department"] if prof["department"] in depts else None
+            st.session_state["prof_year"] = prof["entry_year"] if prof["entry_year"] in years else None
+        st.selectbox("系所", depts, placeholder="選擇系所", key="prof_dept", on_change=save_profile)
+        st.selectbox("入學學年度", years, placeholder="選擇學年度", key="prof_year", on_change=save_profile)
 
 
 def pick_suggestion():
@@ -602,23 +721,29 @@ def pick_suggestion():
 
 
 def tab_qa():
-    show('<div class="kg-lead">用聊天的方式問學校規定。系統會回答規定、提醒網路上的舊版文件，並告訴你下一步該怎麼做。</div>')
+    show('<div class="bot-head qa-head"><div class="kg-logo"></div><div><div class="bot-name">規定小幫手</div>'
+         '<div class="bot-sub">用聊天的方式問學校規定：回答規定、提醒網路上的舊版文件，並告訴你下一步該怎麼做</div></div></div>')
     st.session_state.setdefault("chat", [])
-    for m in st.session_state["chat"]:                            # 顯示之前的對話
-        with st.chat_message(m["role"], avatar=":material/person:" if m["role"] == "user" else ":material/shield:"):
-            if m["role"] == "user":
-                st.text(m["text"])
-            else:
-                show(m["html"])
+    with st.container(key="qachat"):                              # 包起來，讓畫面可以自動捲到最新的問題
+        for m in st.session_state["chat"]:                        # 顯示之前的對話
+            with st.chat_message(m["role"], avatar=":material/person:" if m["role"] == "user" else ":material/shield:"):
+                if m["role"] == "user":
+                    st.text(m["text"])
+                else:
+                    show(m["html"])
+    scroll_to_last_question("qachat", "[data-testid='stChatMessage']", offset=80)  # 打開時停在最新的問題（扣掉上方標題列的高度）
     if not st.session_state["chat"]:
         show('<div class="empty"><b>想問什麼？</b>在下面輸入問題，或點一個建議的題目開始。</div>')
-    st.pills("試試這些問題", [q["question"] for q in load_mock_qa()], key="suggest", on_change=pick_suggestion)
+    ask_profile_form("qa")                                        # 機器人反問系所、入學年度時，選項顯示在這裡
+    st.pills("試試這些問題", [q["question"] for q in load_mock_cohort()] + [q["question"] for q in load_mock_qa()],
+             key="suggest", on_change=pick_suggestion)
     prompt = st.chat_input("輸入你的問題，例如：請事假需要附證明嗎？")
     if prompt:
         handle_question(prompt)
         st.rerun()                                                # 重新整理，讓新的對話照順序顯示
     if st.session_state["chat"] and st.button("清除對話"):
         st.session_state["chat"] = []
+        st.session_state["pending"] = None
         st.rerun()
 
 
@@ -679,22 +804,70 @@ def tab_trace():
 # 小幫手的預設問題（點了直接問）。示範模式要挑題庫裡有的題目
 BOT_QUESTIONS = [                                                # (按鈕上的短字, 實際送出的完整問題)
     ("事假要附證明嗎？", "請事假需要附證明嗎？"),
+    ("英文畢業門檻多少？", "英文畢業門檻是多少？"),
     ("考完才請假來得及嗎？", "期中考當天生病沒去考，考完才請假還來得及嗎？"),
     ("系際盃可以請公假嗎？", "系際盃比賽可以請公假嗎？可以請幾天？"),
     ("大三最少修幾學分？", "大三每學期最少要修幾學分？最多可以修幾學分？"),
 ]
 
 
+def chat_box(height: int):
+    """可以上下捲動的對話區；打開時自動捲到「最新的問題」，往上捲可以看之前的問答"""
+    scroll_to_last_question("botchat", ".bubble-u")
+    return st.container(height=height, key="botchat")
+
+
+def scroll_to_last_question(box_key: str, item_selector: str, offset: int = 8):
+    """讓捲動區停在最新的問題（使用者的最後一則訊息）"""
+    n = f'{len(st.session_state.get("chat", []))}-{st.session_state.get("bot_big", False)}'  # 對話數或視窗大小一變，就重新捲一次
+    st.iframe(f"""<script>/* {n} */ setTimeout(() => {{
+        const doc = window.parent.document;
+        const box = doc.querySelector('.st-key-{box_key}');
+        const items = !box ? [] : [...box.querySelectorAll("{item_selector}")]
+            .filter(e => e.classList.contains('bubble-u') || e.querySelector('[data-testid="stText"]'));  // 只挑使用者的訊息
+        const last = items[items.length - 1];
+        if (!last) {{                                            // 還沒有對話：停在頁面最上面（Streamlit 預設會捲到底）
+            if ({str(offset > 8).lower()}) {{
+                const top = () => {{ const m = doc.querySelector('[data-testid="stAppScrollToBottomContainer"]'); if (m) m.scrollTop = 0; }};
+                top(); setTimeout(top, 600); setTimeout(top, 1500);   // Streamlit 可能晚一點又捲到底，多做幾次
+            }}
+            return;
+        }}
+        let el = last.parentElement;
+        while (el && !/(auto|scroll)/.test(window.parent.getComputedStyle(el).overflowY)) el = el.parentElement;
+        if (el) el.scrollTop += last.getBoundingClientRect().top - el.getBoundingClientRect().top - {offset};
+        else last.scrollIntoView({{block: "start"}});            // 沒有捲動框（整頁）就捲整個頁面
+    }}, 350);</script>""", height=1)
+
+
 # ---------- 右下角的小幫手：不管在哪一頁都可以問 ----------
 def floating_bot():
     with st.container(key="kgbot"):                              # key 讓 CSS 把它固定在右下角
         with st.popover("問規定", icon=":material/smart_toy:"):
-            show('<div class="bot-head"><div class="kg-logo"></div><div><div class="bot-name">規定小幫手</div>'
-                 '<div class="bot-sub">問學校規定，告訴你下一步怎麼做</div></div></div>')
+            head, big = st.columns([5, 1], vertical_alignment="center")
+            with head:
+                show('<div class="bot-head"><div class="kg-logo"></div><div><div class="bot-name">規定小幫手</div>'
+                     '<div class="bot-sub">問學校規定，告訴你下一步怎麼做</div></div></div>')
+            is_big = st.session_state.get("bot_big", False)
+            if big.button("", icon=":material/close_fullscreen:" if is_big else ":material/open_in_full:", key="bot_expand",
+                          help="縮小視窗" if is_big else "放大視窗，比較好閱讀", type="tertiary"):
+                st.session_state["bot_big"] = not is_big         # 切換大小，視窗還是在右下角
+                st.rerun()
+            if is_big:                                           # 放大：視窗變寬、對話區變高
+                show('<style>[data-testid="stPopoverBody"]{ width:min(760px, calc(100vw - 80px)) !important; }'
+                     '[data-testid="stLayoutWrapper"]:has(> .st-key-botchat){ height:calc(100vh - 385px) !important; min-height:220px; }'
+                     '.st-key-botchat{ height:100% !important; }'
+                     '[data-testid="stPopoverBody"]{ max-height:calc(100vh - 100px) !important; }</style>')
             chat = st.session_state.get("chat", [])
+            pending = st.session_state.get("pending")
+            if pending:                                          # 小幫手反問時：只放問題和選項，不放對話區，才不會太高
+                show(f'<div class="bubble-u">{esc(pending["question"])}</div>'
+                     f'<div class="bot-ask">{esc(pending["ask"]["text"])}</div>')
+                ask_profile_form("bot")
+                return
             if chat:
-                with st.container(height=210):                   # 有對話時才放捲動區，太長可以捲動
-                    for m in chat[-2:]:                          # 只放最新一問一答，打開就看到最新的回答
+                with chat_box(240):                              # 整段對話都放進來，可以往上捲看之前的問答
+                    for m in chat:
                         if m["role"] == "user":
                             show(f'<div class="bubble-u">{esc(m["text"])}</div>')
                         else:
@@ -702,7 +875,7 @@ def floating_bot():
             asked = {m["text"] for m in chat if m["role"] == "user"}
             ideas = [(short, q) for short, q in BOT_QUESTIONS if q not in asked][:2 if chat else 4]  # 問過的不再出現
             if ideas:                                            # 預設問題：點一下就直接帶入並送出
-                show('<div class="bot-hint">' + ("也可以問（完整對話在「學生問答」頁）：" if chat else "點一題直接問，或在下面自己輸入：") + '</div>')
+                show('<div class="bot-hint">' + ("也可以問：" if chat else "點一題直接問，或在下面自己輸入：") + '</div>')
                 with st.container(horizontal=True, gap="small", key="botqs"):
                     for i, (short, q) in enumerate(ideas):
                         if st.button(short, key=f"botq_{i}", help=q):
@@ -719,6 +892,8 @@ def floating_bot():
 # ---------- 主畫面 ----------
 show(CSS)                                                        # 套用樣式
 st.session_state.setdefault("chat", [])
+st.session_state.setdefault("pending", None)                     # 機器人正在等學生回答的反問
+st.session_state.setdefault("profile", {"department": None, "entry_year": None})  # 學生的系所、入學年度
 env = '<span class="kg-env">示範資料</span>' if DATA_MODE == "mock" else ""
 show(f'<div class="kg-top"><div class="kg-brand"><div class="kg-logo"></div>'
      f'<div><div class="kg-name">KnowledgeGuard AI</div><div class="kg-sub">學校規定查核助手：找出矛盾、提醒舊版、告訴你下一步</div></div></div>{env}</div>')
@@ -738,6 +913,8 @@ with st.sidebar:
                      type="primary" if current else "tertiary"):
             st.session_state["page"] = name
             st.rerun()
+    show('<div class="side-title" style="margin-top:14px">我的身分</div>')
+    profile_box()
     if DATA_MODE == "mock":
         show('<div class="side-note">目前是<b>示範資料</b>：畫面照後端格式寫好，不是 AI 即時判斷。後端完成後就能上傳任何文件、自由提問。</div>')
 
