@@ -5,3 +5,5 @@ sentence-transformers
 openai
 streamlit
 openpyxl
+mcp>=2.3
+pytest
