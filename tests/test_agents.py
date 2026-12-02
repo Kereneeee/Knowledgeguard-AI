@@ -82,3 +82,34 @@ def test_run_real_version_order_uses_newer_not_doc_id():
     new = {"doc_id": "R2", "title": "學生請假規則", "passages": [{"label": "第一條", "no": 1, "text": "第一條請假五日"}]}
     (pair, how), = run_real.candidates(old, new, newer="R2")  # 代號較大的 R9 反而是舊版
     assert pair["a"]["doc_id"] == "R9" and pair["b"]["doc_id"] == "R2" and how.startswith("逐條對齊")
+
+
+def test_context_passed_to_verify_pair_and_evidence_check():
+    from verification_llm import LLMVerificationAgent
+    pk = Packet("P", "S4", "S5")
+    pk.passage_text = {"S4:第九章第二點": "身心調適假免附證明", "S5:第二點": "生理假免附證明"}
+    ctx = [{"location": "第九章第三點", "text": "本章規定為第二章第二點之特別規定,應優先適用。"}]
+    pk.context = {"S4:第九章第二點": ctx, "S5:第二點": []}
+    pair = LLMVerificationAgent(None)._pair(pk, "S4:第九章第二點", "S5:第二點")
+    assert pair["a"]["context"] == ctx and pair["b"]["context"] == []   # 原樣帶給 verify_pair
+
+    class TC:
+        async def call(self, agent, tool, **args):
+            self.args = args
+            return {"supported": True}
+    tc = TC()
+    f = {"result": "Consistent", "evidence_quotes": ["應優先適用"]}
+    asyncio.run(LLMVerificationAgent(None)._evidence(tc, f, "S4:第九章第二點", "S5:第二點", pk))
+    assert "S4:第九章第三點" in tc.args["passage_ids"]                  # 引用特別規定也算原文
+
+
+def test_pick_topic_pairs_adds_exception_pair():
+    ctx = [{"location": "第九章第三點", "text": "本章規定為第二章第二點之特別規定,應優先適用。"}]
+    pas_a = [{"location": "第二章第三點", "text": "病假應檢附醫師診斷證明"},
+             {"location": "第九章第二點", "text": "身心調適假免附證明"}]
+    pas_b = [{"location": "第二點", "text": "病假應檢附醫師診斷證明；生理假、身心調適假免附證明"}]
+    side = lambda d, p, c=(): {"doc_id": d, "location": p["location"], "text": p["text"], "context": list(c)}
+    cands = [{"topic": "病假", "match": "主題", "score": 0.27, "a": side("S4", pas_a[0]), "b": side("S5", pas_b[0])},
+             {"topic": "身心調適假", "match": "主題", "score": 0.31, "a": side("S4", pas_a[1], ctx), "b": side("S5", pas_b[0])}]
+    locs = [p["a"]["location"] for _, p in pick_topic_pairs(cands, pas_a, pas_b, "S4")]
+    assert "第九章第二點" in locs and len(locs) == 2                 # 一般規定和例外條款都送

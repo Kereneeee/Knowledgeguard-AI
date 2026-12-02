@@ -125,11 +125,14 @@ def match_topic(a, b, k=3, min_sim=0.08, mutual=False):
     return sorted(pairs, key=lambda x: -x[0])[:k]
 
 
-def pick_topic_pairs(cands, pas_a, pas_b, doc_a, k=3, min_sim=0.08):
+def pick_topic_pairs(cands, pas_a, pas_b, doc_a, k=6):
     """Agent 端的挑選（Context Management）：passage_retrieval 給的是「所有該比的候選」，
     這裡用 _scores 重新排序，被檢查的那份（段落較少的）每段只留最相關的一組，再取前 k 組。
     cands：工具回傳的 pairs；pas_a、pas_b：doc_a、doc_b 的全部段落 [{location, text}]。
-    回傳 [(分數, pair)]，pair 的 a 一定是 doc_a 那邊。分數遠低於最高分的配對多半是湊數的，不送去判斷。"""
+    回傳 [(分數, pair)]，pair 的 a 一定是 doc_a 那邊。被檢查那份的每一段只要工具有給候選，就至少留一組（依分數排，最多 k 組）；
+    不相關的配對交給 Verification 判成一致，不在這裡用門檻砍掉（第 4 組的例外條款分數不高）。
+    例外條款：某段挑到的配對沒有 context，但工具給它的候選裡有帶 context（同文件的特別規定）、而且對方那段還沒送，
+    就再多送那一組（例如 S5 第二點 ↔ S4 第九章第二點），不然 TF-IDF 會選到字面較像的一般規定。補送的不佔 k 的名額。"""
     if not cands or not pas_a or not pas_b:
         return []
     strip = lambda ps: [{"location": p["location"], "text": re.sub(r"\s+", "", p["text"])} for p in ps]
@@ -138,7 +141,7 @@ def pick_topic_pairs(cands, pas_a, pas_b, doc_a, k=3, min_sim=0.08):
     ia = {p["location"]: i for i, p in enumerate(pa)}
     ib = {p["location"]: i for i, p in enumerate(pb)}
     anchor_a = len(pa) <= len(pb)                             # 段落少的那份是被檢查的
-    best = {}
+    best, ctx_best = {}, {}
     for c in cands:
         if c["a"]["doc_id"] != doc_a:                         # 統一成 a = doc_a
             c = {**c, "a": c["b"], "b": c["a"]}
@@ -147,11 +150,18 @@ def pick_topic_pairs(cands, pas_a, pas_b, doc_a, k=3, min_sim=0.08):
             continue
         s = float(S[i, j])
         key = c["a"]["location"] if anchor_a else c["b"]["location"]
-        if s >= min_sim and s > best.get(key, (-1, None))[0]:
+        if s > best.get(key, (-1, None))[0]:
             best[key] = (round(s, 2), c)
+        if (c["a"].get("context") or c["b"].get("context")) and c.get("score", 0) > ctx_best.get(key, ({}, None))[0].get("score", -1):
+            ctx_best[key] = (c, round(s, 2))
     out = sorted(best.values(), key=lambda x: -x[0])[:k]
-    top = out[0][0] if out else 0
-    return [x for x in out if x[0] >= max(0.15, top * 0.4)] or out[:1]
+    other = "b" if anchor_a else "a"
+    sent = {x[1][other]["location"] for x in out}
+    for key, (c, s) in ctx_best.items():
+        _, chosen = best[key]
+        if not (chosen["a"].get("context") or chosen["b"].get("context")) and c[other]["location"] not in sent:
+            out.append((s, c)); sent.add(c[other]["location"])
+    return out
 
 
 SUB = re.compile(r"(?=[（(][一二三四五六七八九十]+[）)])")
