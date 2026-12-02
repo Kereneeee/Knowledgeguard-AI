@@ -199,10 +199,10 @@ def test_rule_extraction_batches_and_deleted(P):
         n = prompt.split("【段落】")[1].count("位置：")                    # 只算要拆的段落（範例裡的不算）
         seen.append(n)
         return json.dumps({"passages": [{"index": i, "topics": [], "rules": []} for i in range(1, n + 1)]})
-    rows = extract_rules("R5", passages, call_llm=llm)
+    rows = extract_rules("R5", passages, call_llm=llm, max_retry=0)       # 只測分批（假 AI 回空的，不測重問）
     assert seen == [10, 9]                                              # 刪除的那條不問 AI；每批最多 10 段
     assert [r["location"] for r in rows] == [p["location"] for p in passages]
-    assert all(r["warnings"] == [] for r in rows)
+    assert all(all("但書" in w for w in r["warnings"]) for r in rows)   # 假 AI 沒拆但書，只會有但書的警告
 
 
 def test_topics_vocabulary_in_prompt():
@@ -508,3 +508,64 @@ def test_rule_extraction_progress_goes_to_stderr(capsys):
     assert out == ""                                                     # stdout 是 MCP 的通訊管道，不能印
     lines = [l for l in err.splitlines() if l.startswith("[rule_extraction]")]
     assert len(lines) == 2 and "第 1/2 批（10 段" in lines[0] and "第 2/2 批（2 段" in lines[1]
+
+
+# ---------------- Rule Extraction：珮君抽查發現的欄位問題（程式統一） ----------------
+from kg_tools.rule_extraction import _fix_fields   # noqa: E402
+
+
+def _fix(target, situation, value):
+    r = _fix_fields({"subject": "x", "target": target, "situation": situation, "value": value, "approver": None})
+    return r["target"], r["situation"], r["value"]
+
+
+def test_threshold_moves_from_situation_to_value():
+    assert _fix(None, "公假3日以內者", "經授課教師及系主任核准") == (None, None, "公假3日以內者，經授課教師及系主任核准")
+    assert _fix("學生", "請假日數逾5日者", "應送學務長核定") == ("學生", None, "請假日數逾5日者，應送學務長核定")
+    assert _fix("學生", "修習十二學分以上者", "x")[1] is None
+    assert _fix("學生", "超過3日", "超過3日須院長核准") == ("學生", None, "超過3日須院長核准")   # value 已經有就不重複
+    # 不是數字門檻的條件不動；日期也不算門檻
+    assert _fix("學士班學生", "一年級", "每學期必修") == ("學士班學生", "一年級", "每學期必修")
+    assert _fix("學生", "停修後", "不得少於九學分") == ("學生", "停修後", "不得少於九學分")
+    assert _fix(None, "9月22日前未請假者", "列入紀錄")[1] == "9月22日前未請假者"
+
+
+def test_condition_target_moves_to_situation():
+    assert _fix("無故未出席者", None, "列入住宿紀錄") == (None, "無故未出席者", "列入住宿紀錄")
+    assert _fix("因上課、公假或其他正當理由無法出席者", None, "請假") == (None, "因上課、公假或其他正當理由無法出席者", "請假")
+    # 真的是人的不動
+    assert _fix("全體住宿生", None, "均應出席")[0] == "全體住宿生"
+    assert _fix("身心障礙者", None, "優先分配")[0] == "身心障礙者"
+
+
+def test_except_phrase_situation_is_null():
+    assert _fix("學生", "情況急迫者外", "應於請假日前申請")[1] is None
+    assert _fix("學生", "除情況急迫者外", "應於請假日前申請")[1] is None
+    assert _fix("學生", "參加校外比賽", "公假")[1] == "參加校外比賽"         # 「校外」不是例外說法
+
+
+def test_proviso_must_be_extracted():
+    text = "學士班學生一年級每學期必修全民國防教育軍事訓練課程,但經核可抵免者,不在此限。"
+    main = {"subject": "國防教育必修", "target": "學士班學生", "situation": "一年級", "value": "每學期必修全民國防教育軍事訓練課程",
+            "approver": None, "quote": "學士班學生一年級每學期必修全民國防教育軍事訓練課程"}
+    proviso = {"subject": "國防教育抵免", "target": None, "situation": "經核可抵免者", "value": "不在此限", "approver": None,
+               "quote": "但經核可抵免者,不在此限"}
+    missing = {"passages": [{"index": 1, "topics": [], "rules": [main]}]}
+    full = {"passages": [{"index": 1, "topics": [], "rules": [main, proviso]}]}
+    llm = fake_llm(missing, full)                                        # 漏拆 → 重問 → 補上但書
+    rows = extract_rules("R3", [{"location": "第六條", "text": text}], call_llm=llm)
+    assert len(llm.calls) == 2 and "但書" in llm.calls[1] and rows[0]["warnings"] == []
+    assert rows[0]["rules"][1]["rule"]["value"] == "不在此限"
+    rows = extract_rules("R3", [{"location": "第六條", "text": text}], call_llm=fake_llm(missing, missing))
+    assert any("但書" in w for w in rows[0]["warnings"])
+    # 寫進 value 也算有拆到
+    in_value = dict(main, value="每學期必修全民國防教育軍事訓練課程，但經核可抵免者不在此限")
+    llm = fake_llm({"passages": [{"index": 1, "topics": [], "rules": [in_value]}]})
+    assert extract_rules("R3", [{"location": "第六條", "text": text}], call_llm=llm)[0]["warnings"] == [] and len(llm.calls) == 1
+
+
+def test_prompt_has_new_field_rules():
+    llm = fake_llm(GOOD)
+    extract_rules("S1", [{"location": "第四點", "text": S1_P4}], call_llm=llm)
+    for words in ["不要把條件當成人", "「逾5日者」「3日以內者」", "除情況急迫者外", "但書一定要拆"]:
+        assert words in llm.calls[0], words
