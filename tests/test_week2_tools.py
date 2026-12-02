@@ -402,3 +402,109 @@ def test_title_topic_inheritance_rule():
     # 段落本身有主題就不沿用標題的
     a3 = doc("A", "公告本學期住宿申請相關規定", [("第一點", "學生請病假應檢附證明。")])
     assert not pair_set(retrieve(a3, b))
+
+
+# ---------------- 例外條款 context（第 4 組 Context loss） ----------------
+from kg_tools.context_links import context_map, find_links   # noqa: E402
+
+
+def _doc(doc_id, passages, title="t", level="處室"):
+    return {"document": {"doc_id": doc_id, "title": title, "level": level, "date": None, "term": None},
+            "passages": [{"location": loc, "text": t, "page": 1} for loc, t in passages]}
+
+
+def test_checkpoint_group4_context(P):
+    # S4 第九章 ↔ S5 第二點的配對，S4 那邊要帶上第九章第三點（特別規定、優先適用）和第二章第二點（一般原則）
+    r = retrieve(P["S4"], P["S5"])
+    hits = [x for x in r["pairs"] if x["a"]["location"].startswith("第九章") and x["b"]["location"] == "第二點"]
+    # 例外條款（第九章第三點）本身也參與配對；S5 第二點每段最多 3 組，第九章第一點的原文在 context 裡
+    assert {"第九章第三點", "第九章第二點"} <= {x["a"]["location"] for x in hits}
+    for x in hits:
+        ctx = {c["location"] for c in x["a"]["context"]}
+        if x["a"]["location"] == "第九章第三點":                         # 例外條款本身：帶上本章各點＋它引用的第二章第二點
+            assert ctx == {"第九章第一點", "第九章第二點", "第二章第二點"}
+        else:                                                            # 本章其他點：帶上例外條款＋第二章第二點
+            assert ctx == {"第九章第三點", "第二章第二點"}
+        assert all(list(c) == ["location", "text"] for c in x["a"]["context"])   # 珮君 verification_agent 支援的格式
+        assert x["b"]["context"] == []                                   # S5 沒有例外條款
+    assert any("第九章第三點 是例外條款，沿用相關段落的主題" in n for n in r["notes"])
+    # 一般原則那段（第二章第二點）的配對，也帶上第九章的例外
+    gen = [x for x in r["pairs"] if x["a"]["location"] == "第二章第二點"]
+    assert gen and all({"第九章第一點", "第九章第二點", "第九章第三點"} <= {c["location"] for c in x["a"]["context"]} for x in gen)
+    assert any("第九章第三點 是例外條款" in n for n in r["notes"])
+
+
+def test_every_pair_has_context_field(P):
+    for a, b in [("S1", "R2"), ("R3", "R5"), ("S6", "R7")]:
+        for x in retrieve(P[a], P[b])["pairs"]:
+            assert x["a"]["context"] == [] and x["b"]["context"] == []      # 這幾份沒有同文件的例外條款
+
+
+def test_exception_links_only_s4_in_corpus(P):
+    # 一般規則套在 14 份文件：引用別份規定（學則第十一條、請假規則第五條、獎懲辦法第三章）、
+    # 同一條裡的項款（前項、第一項）、段內但書（不在此限）都不算
+    found = {c: find_links(d) for c, d in P.items() if find_links(d)}
+    assert list(found) == ["S4"]
+    assert found["S4"] == [{"clause": "第九章第三點", "same_chapter": ["第九章第一點", "第九章第二點"],
+                            "targets": ["第二章第二點"]}]
+
+
+def test_exception_links_general_rule():
+    d = _doc("X", [("第一條", "學生請假應檢附證明。"),
+                   ("第二條", "學生考試請假依學則第十條辦理,不適用請假規則第三條。"),  # 別份規定 → 不連
+                   ("第三條", "交換學生之請假,不適用第一條規定。"),                  # 同文件第一條 → 連
+                   ("第四條", "前條學生返國後,依本辦法第一條辦理,但另有規定者從其規定。"),  # 前條、本辦法第一條
+                   ("第五條", "但經核可者,不在此限。")])                             # 段內但書 → 不連
+    links = {l["clause"]: l["targets"] for l in find_links(d)}
+    assert links == {"第三條": ["第一條"], "第四條": ["第三條", "第一條"]}
+    ctx = context_map(d)
+    assert [c["location"] for c in ctx["第一條"]] == ["第三條", "第四條"]
+    assert ctx["第三條"][0] == {"location": "第一條", "text": "學生請假應檢附證明。"}
+    assert [c["location"] for c in ctx["第三條"]] == ["第一條", "第四條"]   # 第四條的「前條」指到第三條
+    assert "第二條" not in ctx and "第五條" not in ctx
+
+
+def test_exception_in_chaptered_doc():
+    # 分章的文件：單寫「第二點」指同一章的第二點；「本章」＝同一章的其他段落
+    d = _doc("Y", [("第一章第一點", "一般規定。"), ("第一章第二點", "應附證明。"),
+                   ("第二章第一點", "甲假免附證明。"), ("第二章第二點", "乙假免附證明。"),
+                   ("第二章第三點", "本章為第一章第二點之特別規定,應優先適用。"),
+                   ("第三章第一點", "第二點之規定,於丙假不適用。"), ("第三章第二點", "丙假。")])
+    links = {l["clause"]: (l["same_chapter"], l["targets"]) for l in find_links(d)}
+    assert links["第二章第三點"] == (["第二章第一點", "第二章第二點"], ["第一章第二點"])
+    assert links["第三章第一點"] == ([], ["第三章第二點"])
+
+
+def test_rule_extraction_priority_is_a_rule():
+    text = "本章規定為第二章第二點之特別規定,應優先適用。"
+    as_scope = {"passages": [{"index": 1, "topics": [], "scope": text, "rules": []}]}
+    as_rule = {"passages": [{"index": 1, "topics": [], "scope": None, "rules": [
+        {"subject": "適用順序", "target": None, "situation": None, "value": "本章為第二章第二點之特別規定,應優先適用",
+         "approver": None, "quote": "本章規定為第二章第二點之特別規定,應優先適用"}]}]}
+    llm = fake_llm(as_scope, as_rule)                                    # 第一次放 scope → 重問 → 改成規定
+    rows = extract_rules("S4", [{"location": "第九章第三點", "text": text}], call_llm=llm)
+    assert len(llm.calls) == 2 and "適用順序" in llm.calls[1]
+    assert rows[0]["rules"][0]["rule"]["subject"] == "適用順序" and rows[0]["warnings"] == []
+    rows = extract_rules("S4", [{"location": "第九章第三點", "text": text}], call_llm=fake_llm(as_scope, as_scope))
+    assert any("適用順序" in w for w in rows[0]["warnings"])
+    assert "【適用順序、特別規定：是規定，不是 scope】" in llm.calls[0]
+
+
+def test_exception_clause_takes_part_in_pairing():
+    # 例外條款本身沒有主題詞，沿用它連到的段落的主題，自己也能跟另一份文件配對（一般規則）
+    a = _doc("A", [("第一條", "學生請病假應檢附證明。"), ("第二條", "本校交換學生不適用第一條規定。")], title="甲規則")
+    b = _doc("B", [("第三點", "病假須附醫院證明。")], title="乙公告")
+    got = pair_set(retrieve(a, b))
+    assert ("A", "第二條", "B", "第三點") in got and ("A", "第一條", "B", "第三點") in got
+    pair = next(x for x in retrieve(a, b)["pairs"] if x["a"]["location"] == "第二條")
+    assert pair["a"]["context"] == [{"location": "第一條", "text": "學生請病假應檢附證明。"}]
+
+
+def test_rule_extraction_progress_goes_to_stderr(capsys):
+    ps = [{"location": f"第{i}條", "text": f"學生請假第{i}條應檢附證明。"} for i in range(12)]
+    extract_rules("X", ps, call_llm=lambda prompt: json.dumps({"passages": [
+        {"index": i, "topics": [], "rules": []} for i in range(1, prompt.split("【段落】")[1].count("位置：") + 1)]}))
+    out, err = capsys.readouterr()
+    assert out == ""                                                     # stdout 是 MCP 的通訊管道，不能印
+    lines = [l for l in err.splitlines() if l.startswith("[rule_extraction]")]
+    assert len(lines) == 2 and "第 1/2 批（10 段" in lines[0] and "第 2/2 批（2 段" in lines[1]
