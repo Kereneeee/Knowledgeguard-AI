@@ -163,15 +163,73 @@ CACHE_FILE = "llm_cache.json"  # 問過 AI 的答案都存在這裡，中斷後�
 _cache = None
 
 
+def _read_cache_file() -> dict:
+    """讀快取檔；檔案不存在或壞掉就當作空的"""
+    try:
+        with open(CACHE_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, PermissionError):
+        return {}
+
+
 def _load_cache() -> dict:
     global _cache
     if _cache is None:
-        try:
-            with open(CACHE_FILE, encoding="utf-8") as f:
-                _cache = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError):
-            _cache = {}
+        _cache = _read_cache_file()
     return _cache
+
+
+class _CacheLock:
+    """好幾個程式（例如 MCP Server 和 Agent）同時寫快取時，一次只讓一個寫。
+    用「建立 .lock 檔」當鎖（建立成功＝拿到鎖），寫完刪掉；超過 STALE 秒的鎖當作上次當掉留下的，直接清掉"""
+    WAIT, STALE = 30, 60
+
+    def __enter__(self):
+        self.path = CACHE_FILE + ".lock"
+        start = time.time()
+        while True:
+            try:
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(self.path) > self.STALE:
+                        os.remove(self.path)
+                        continue
+                except OSError:
+                    continue
+                if time.time() - start > self.WAIT:
+                    raise TimeoutError(f"等不到 {self.path}（別的程式正在寫快取？太久沒釋放可以手動刪掉這個檔）")
+                time.sleep(0.05)
+
+    def __exit__(self, *exc):
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+
+def _save_cache(key: str, answer: str) -> None:
+    """先重新讀檔、合併別的程式寫進去的答案，再寫入（不會蓋掉別人的快取）；
+    先寫暫存檔再 os.replace 換掉正式檔，寫到一半當掉也不會留下壞掉的 JSON"""
+    global _cache
+    with _CacheLock():
+        merged = _read_cache_file()
+        merged.update(_cache or {})
+        merged[key] = answer
+        tmp = f"{CACHE_FILE}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(merged, f, ensure_ascii=False)
+        for attempt in range(20):           # Windows：別的程式剛好在讀正式檔時 os.replace 會失敗，等一下再試
+            try:
+                os.replace(tmp, CACHE_FILE)
+                break
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
+        _cache = merged
 
 
 def call_llm(prompt: str) -> str:
@@ -179,10 +237,12 @@ def call_llm(prompt: str) -> str:
     key = f"{LLM_MODEL}\n{prompt}"
     if key in cache:  # 這題之前問過了，直接用存好的答案
         return cache[key]
+    on_disk = _read_cache_file()  # 別的程式可能剛問過這題（例如 MCP Server 和 Agent 同時在跑）
+    if key in on_disk:
+        cache[key] = on_disk[key]
+        return on_disk[key]
     answer = _ask_gemini(prompt)
-    cache[key] = answer
-    with open(CACHE_FILE, "w", encoding="utf-8") as f:
-        json.dump(cache, f, ensure_ascii=False)
+    _save_cache(key, answer)
     return answer
 
 

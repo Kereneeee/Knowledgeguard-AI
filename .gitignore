@@ -5,3 +5,5 @@ results.json
 
 data/
 .pytest_cache/
+llm_cache.json.lock
+llm_cache.json.*.tmp
