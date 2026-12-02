@@ -15,7 +15,8 @@ class LLMVerificationAgent(VerificationAgent):
     def _pair(self, pk, a, b):
         def side(pid):
             doc_id, location = split_pid(pid)
-            return {"doc_id": doc_id, "location": location, "text": pk.passage_text[pid], "rule": pk.rules.get(pid)}
+            return {"doc_id": doc_id, "location": location, "text": pk.passage_text[pid], "rule": pk.rules.get(pid),
+                    "context": pk.context.get(pid, [])}             # 特別規定、但書：原樣交給 verify_pair
         return {"a": side(a), "b": side(b)}
 
     async def run(self, tc, pk):
@@ -30,16 +31,18 @@ class LLMVerificationAgent(VerificationAgent):
             f["topic"] = f.get("topic") or pk.match_info.get((a, b), {}).get("topic")
             tc.trace.append({"pair": pk.pair_id, "agent": self.name, "tool": "verify_pair",
                              "args": {"pair": [a, b], "result": f["result"]}})
-            await self._evidence(tc, f, a, b)
+            await self._evidence(tc, f, a, b, pk)
             pk.findings.append(f)
         if all(f["result"] == "Insufficient" for f in pk.findings):
             pk.need = "每一組段落都證據不足"
 
-    async def _evidence(self, tc, f, a, b):
-        """再用 MCP 的 evidence_check 檢查一次理由的引用；找不到、或拿標題當引用，就降成證據不足。"""
+    async def _evidence(self, tc, f, a, b, pk):
+        """再用 MCP 的 evidence_check 檢查一次理由的引用；找不到、或拿標題當引用，就降成證據不足。
+        引用 context（特別規定）裡的句子也算原文，所以 context 的段落也一起給。"""
         if f["result"] == "Insufficient" or not f.get("evidence_quotes"):
             return
-        chk = await tc.call(self.name, "evidence_check", quotes=f["evidence_quotes"], passage_ids=[a, b])
+        ids = [a, b] + [f"{split_pid(p)[0]}:{c['location']}" for p in (a, b) for c in pk.context.get(p, [])]
+        chk = await tc.call(self.name, "evidence_check", quotes=f["evidence_quotes"], passage_ids=list(dict.fromkeys(ids)))
         if chk["supported"]:
             return
         bad = "、".join(f"「{q}」" for q in chk.get("unsupported_quotes", []))

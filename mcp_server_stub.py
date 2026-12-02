@@ -21,7 +21,7 @@ def _passage(pid):
 
 
 def _side(doc_id, p):
-    return {"doc_id": doc_id, "location": p["article"], "text": p["text"]}
+    return {"doc_id": doc_id, "location": p["article"], "text": p["text"], "context": []}
 
 
 @server.tool()

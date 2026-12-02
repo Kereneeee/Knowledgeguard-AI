@@ -7,7 +7,7 @@ from retrieval_real import narrow, pick_topic_pairs
 
 LABELS_ZH = {"Contradiction": "矛盾", "Outdated": "過期", "Ambiguous": "模糊",
              "Insufficient": "證據不足", "Consistent": "一致", "ERROR": "工具錯誤"}
-MAX_FINDINGS = 3          # 每組文件最多送幾組段落去判斷（免費額度有限，也避免 AI 被湊數的段落干擾）
+MAX_FINDINGS = 3          # 每組文件最多送幾組段落去判斷；被檢查那份的每一段只要有候選就至少送一組（第 4 組要比到例外條款）
 RETRY_PER_PASSAGE = 6     # 證據不足重找時，passage_retrieval 每段多給幾組候選
 CLAUSE = re.compile(r"[（(][一二三四五六七八九十]+[）)]$")   # 段落代號後面的款，例如「第三點(一)」
 
@@ -59,6 +59,7 @@ class Packet:
     paths: dict = field(default_factory=dict)         # "a"／"b" → 檔案路徑（第一次解析要給）
     docs: dict = field(default_factory=dict)          # 文件代號 → document_parser 的 document 欄位（不含全文）
     passage_text: dict = field(default_factory=dict)  # 段落代號 → 原文（只放被選中的段落；narrow 過的只有那一款）
+    context: dict = field(default_factory=dict)       # 段落代號 → 同文件裡的特別規定、但書 [{location, text}]（工具給的，原樣傳給 Verification）
     match_mode: str = "auto"
     per_passage: int = 3
     matches: list = field(default_factory=list)       # [(段落代號A, 段落代號B)]
@@ -99,12 +100,13 @@ class RetrievalAgent:
         pk.notes += r.get("notes", [])
         version = [p for p in r["pairs"] if p["match"] in ("版本對齊", "版本刪除")]
         chosen = self._version(version) if version else self._topic(r["pairs"], pk)
-        pk.matches, pk.match_info, pk.passage_text = [], {}, {}
+        pk.matches, pk.match_info, pk.passage_text, pk.context = [], {}, {}, {}
         for p in chosen:
             a, b = (f"{p[s]['doc_id']}:{p[s]['location']}" for s in ("a", "b"))
             pk.matches.append((a, b))
             pk.match_info[(a, b)] = {"topic": p.get("topic"), "match": p["match"], "score": p.get("score")}
             pk.passage_text[a], pk.passage_text[b] = p["a"]["text"], p["b"]["text"]
+            pk.context[a], pk.context[b] = p["a"].get("context") or [], p["b"].get("context") or []
 
     def _version(self, pairs):
         """新舊版：工具已經只列出有改、被刪的條文（a＝舊版、b＝新版），依條文順序取前幾組。"""
@@ -118,8 +120,9 @@ class RetrievalAgent:
         out = []
         for score, p in pick_topic_pairs(pairs, self._passages[pk.doc_a], self._passages[pk.doc_b], pk.doc_a, k=MAX_FINDINGS):
             sides = {}
-            for me, other in (("a", "b"), ("b", "a")):
-                text, mark = narrow(_strip(p[me]["text"]), _strip(p[other]["text"]))
+            for me, other in (("a", "b"), ("b", "a")):     # 對方的 context（特別規定）也算進去，例外條款才挑得到對的那一款
+                ref = p[other]["text"] + "".join(c["text"] for c in p[other].get("context") or [])
+                text, mark = narrow(_strip(p[me]["text"]), _strip(ref))
                 sides[me] = {**p[me], "text": text, "location": p[me]["location"] + (mark or "")}
             out.append({**p, **sides, "score": score})
         return out
