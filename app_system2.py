@@ -27,8 +27,8 @@ import streamlit as st  # 網頁框架
 DATA_MODE = "mock"        # 後端做好之後改成 "backend"
 MOCK_DIR = "mock_data"    # 假資料放的資料夾
 
-st.set_page_config(page_title="KnowledgeGuard AI", page_icon="🛡️", layout="wide",
-                   initial_sidebar_state="expanded")   # 網頁標題、寬版排版、側邊欄一開始就打開
+st.set_page_config(page_title="KnowledgeGuard AI", page_icon=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "favicon.png"), layout="wide",
+                   initial_sidebar_state="expanded")   # 網頁標題、分頁小圖示（跟左上角 logo 一樣）、寬版排版、側邊欄一開始就打開
 
 # 判斷結果 → (中文名稱, CSS 樣式名稱)；順序也是整組判斷的優先順序
 LABEL = {
@@ -196,7 +196,8 @@ label p{ font-size:15px !important; color:var(--muted) !important; }
 [data-testid="stExpander"] summary p{ font-size:15.5px !important; color:var(--brand) !important; font-weight:600; }
 [data-testid="stImage"] img{ border:1px solid var(--line); border-radius:8px; }
 /* ===== 版面：上方標題列＋左側選單＋右下角機器人 ===== */
-:root{ --topbar:62px; --side:248px; --gutter:40px; }
+:root{ --topbar:62px; --side:248px; --gutter:40px;
+  --content-max:clamp(1180px, 80vw, 1680px); }   /* 內容最寬多少：螢幕越寬內容越寬，但最多 1680px，太寬一行字會太長 */
 .kg-top{ position:fixed; top:0; left:0; right:0; height:var(--topbar); z-index:999991; background:var(--white);
   border-bottom:1px solid var(--line); padding:0 24px 0 0; margin:0; display:flex; align-items:center; justify-content:space-between; }
 /* 標題列左邊和側邊欄一樣寬，小字剛好對齊下面內文的左邊 */
@@ -206,9 +207,9 @@ label p{ font-size:15px !important; color:var(--muted) !important; }
 .kg-top .kg-brand > div:last-child{ display:flex; flex-direction:column; align-items:flex-start !important; text-align:left; gap:2px; padding-left:12px; }   /* 名稱在上、小字在下 */
 .kg-top .kg-name{ font-size:17px; font-weight:700 !important; line-height:1.2; }
 .kg-top .kg-sub{ font-size:12.5px; line-height:1.3; padding:0; margin:0; border:none; }
-.block-container{ padding-top:calc(var(--topbar) + 20px) !important; max-width:1180px; margin-left:0 !important;
-  padding-left:var(--gutter) !important; padding-right:var(--gutter) !important; }   /* 內容靠左對齊選單，不要置中留一大塊空白 */
-[data-testid="stMain"]{ align-items:flex-start !important; }
+.block-container{ padding-top:calc(var(--topbar) + 20px) !important; max-width:var(--content-max); margin-left:auto !important; margin-right:auto !important;
+  padding-left:var(--gutter) !important; padding-right:var(--gutter) !important; }   /* 寬螢幕時內容置中，左右留白一樣多 */
+[data-testid="stMain"]{ align-items:center !important; }
 section[data-testid="stSidebar"]{ top:var(--topbar) !important; height:calc(100vh - var(--topbar)) !important;
   background:var(--white) !important; border-right:1px solid var(--line); width:var(--side) !important; min-width:var(--side) !important; max-width:var(--side) !important; }
 section[data-testid="stSidebar"] > div{ width:var(--side) !important; }
@@ -242,6 +243,8 @@ section[data-testid="stSidebar"] [class*="st-key-nav_"] button > div{ justify-co
 [data-testid="stPopoverBody"] [data-testid="InputInstructions"],
 [data-testid="stDialog"] [data-testid="InputInstructions"]{ display:none; }   /* 拿掉英文的「Press Enter…」提示 */
 [data-testid="stBottom"], [data-testid="stBottom"] > div{ background:var(--page) !important; }   /* 學生問答頁底部輸入區跟頁面同色 */
+[data-testid="stBottomBlockContainer"]{ max-width:var(--content-max) !important; margin-left:auto !important; margin-right:auto !important;
+  padding-left:var(--gutter) !important; padding-right:var(--gutter) !important; }   /* 輸入框跟上面內容一樣寬、一起置中 */
 /* 只用來跑捲動程式的看不見小框，不要佔空間（隱藏後程式照樣會執行） */
 [data-testid="stElementContainer"]:has(> [data-testid="stIFrame"][height="1"]),
 [data-testid="stElementContainer"]:has(iframe[height="1"]){ display:none !important; }
