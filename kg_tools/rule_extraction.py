@@ -20,6 +20,9 @@ AI 呼叫用 kg_core.call_llm（Gemini＋llm_cache.json 快取），API key 只�
   3. value 只寫「適用」「適用對象」的規定 → 不算規定，改放進 scope
      （「應優先適用」「不適用第X條」不在此限：那是適用順序，算規定）
   4. 段落有「特別規定／優先適用／不適用第X條」卻沒拆出 subject「適用順序」的規定 → 重問一次，還是沒有就加警告
+  5. 欄位放錯的統一（_fix_fields）：target 寫成條件 → 移到 situation；situation 是「除…外」→ null；
+     situation 有數字門檻（3日、5學分…）→ 併回 value 開頭
+  6. 但書（「但…不在此限」「但…依其規定」）沒拆出來 → 重問一次，還是沒有就加警告
 """
 import re
 import sys
@@ -36,6 +39,15 @@ LABEL_SITUATION = re.compile(r"^(一般|通常|通則|無|其他|平時|正常)(
 # 只寫「停修」「選課」這種活動名稱不清掉：有時候是真的條件（例如「停修」→ 已繳學分費不退），交給 prompt 規範
 # 適用順序的寫法：這種段落一定要拆出 subject「適用順序」的規定（不能只放 scope）
 PRIORITY = re.compile(r"特別規定|優先適用|不適用(第|本(條|點|章))")
+# 數字門檻：「3日」「逾5日」「十二學分」「2週」「8小時」（日期「9月22日」不算：前面接著「月」）
+NUM_THRESHOLD = re.compile(r"(?<![月\d一二兩三四五六七八九十百])(\d+|[一二兩三四五六七八九十百]+)\s*(日|天|學分|週|星期|小時)")
+# 例外說法「除情況急迫者外」：代表這條講的是一般情況，不是條件
+EXCEPT_PHRASE = re.compile(r"^除.{1,30}外$|^.{1,30}者外$")
+# target 寫成條件（「無故未出席者」「因上課…無法出席者」）：以「者」結尾、而且有條件用語
+CONDITION_TARGET = re.compile(r"者$")
+CONDITION_WORDS = re.compile(r"因|未|無故|無法|不能|經|如|若|逾|違反|擬|欲")
+# 但書：「但…不在此限」「但…依其規定」「但…從其規定」要拆成另一條規定，或寫進 value
+PROVISO = re.compile(r"但([^。;；]{2,60}?)[,，]?(不在此限|依其規定|從其規定)")
 SCOPE_VALUE = re.compile(r"^(適用|適用於?本.{0,10}|適用對象|適用範圍|為適用對象)[。.]?$")
 
 PROMPT = """你是 KnowledgeGuard 的 Rule Extraction。下面是一份學校規定文件裡的幾個段落，請把每個段落裡的規定拆成欄位，只輸出 JSON。
@@ -46,10 +58,12 @@ PROMPT = """你是 KnowledgeGuard 的 Rule Extraction。下面是一份學校規
 【每條規定的欄位】這些欄位之後會拿來比對兩份文件：subject、target、situation 一樣的兩條規定，才比 value 有沒有不同。所以同一件事一定要放在同一個欄位。
 - subject：這條規定在管什麼事，10 字內的名詞（例如「事假核准」「停修申請期限」「宿舍會議出席」）。
 - target：適用的人，照原文寫（例如「學生」「碩士班研究生」「住宿生」）。本段沒寫是誰就填 null。
+    ✗ 不要把條件當成人：「無故未出席者」「因故無法應考者」「逾期未繳費者」是條件 → target 填 null（或填原文寫的人），這句放 situation
 - situation：在什麼條件下才適用。只有原文寫了把適用範圍縮小的條件才填，照原文寫。
     ✓ 要填：「因臨時性比賽無法事前申請者」「加退選截止後」「考試期間因病」「出國交換期間」
     ✗ 不要填標籤或欄位名稱：「申請期間」「申請方式」「一般情況」「一般」「選課」「申請」——這些一律填 null
-    ✗ 不要填期限或數字門檻：「學期考試開始一個月前」「超過5日」「10學分以上」都放 value
+    ✗ 不要填期限或數字門檻：「學期考試開始一個月前」「超過5日」「逾5日者」「3日以內者」「10學分以上」都放 value（就算原文寫成「…者」也一樣）
+    ✗ 不要填例外說法：「除情況急迫者外」代表這條講的是一般情況 → situation 填 null
     規定一律適用、沒有額外條件 → null
 - value：要求的內容，盡量用原文用詞：數字門檻、期限、次數、要不要附證明、是義務（應、須）還是權利（得、有……之權利）、逾期的後果。
     ✓「超過5日者須另經院長核准」「於學期考試開始一個月前截止，逾期不予受理」「應檢附醫療院所證明」「得申請補考」「以一科為限」
@@ -58,6 +72,7 @@ PROMPT = """你是 KnowledgeGuard 的 Rule Extraction。下面是一份學校規
 - quote：這條規定在段落原文裡的那一句，必須從 <<< 和 >>> 中間「一字不改」複製，30 字以內。
 原文沒寫的欄位一律填 null，不要推測，不要補上你知道的其他規定。
 一個段落可以拆出好幾條規定（例如不同天數有不同核准人，就拆成兩條）。
+但書一定要拆：「但…不在此限」「但…依其規定」是另一條規定，situation 寫但書的條件，value 寫「不在此限」或「依其規定」。
 模糊的寫法（例如「原則上」「得酌予」「必要時得延長」「視情況而定」）照原文寫進 value，不要自己換成明確的數字。
 
 【只說明適用範圍的段落】
@@ -85,6 +100,10 @@ PROMPT = """你是 KnowledgeGuard 的 Rule Extraction。下面是一份學校規
 <<<
 交換學生之請假,不適用第五條規定,依交換學生辦法辦理。
 >>>
+[4] 位置：第九條
+<<<
+學生除情況急迫者外,應於開學前申請。逾期申請者,不予受理。但經系主任同意者,不在此限。
+>>>
 輸出：
 {{"passages": [
  {{"index": 1, "topics": [], "scope": "本辦法適用於本校學士班學生", "rules": []}},
@@ -93,8 +112,13 @@ PROMPT = """你是 KnowledgeGuard 的 Rule Extraction。下面是一份學校規
   {{"subject": "事假證明", "target": "學生", "situation": null, "value": "應檢附證明", "approver": null, "quote": "學生請事假應檢附證明"}},
   {{"subject": "事假核准", "target": null, "situation": null, "value": "超過5日者須另經院長核准", "approver": "院長", "quote": "事假超過5日者,須另經院長核准"}}]}},
  {{"index": 3, "topics": [], "scope": null, "rules": [
-  {{"subject": "適用順序", "target": "交換學生", "situation": null, "value": "不適用第五條規定,依交換學生辦法辦理", "approver": null, "quote": "交換學生之請假,不適用第五條規定"}}]}}]}}
-（第 2 段的「申請期間」是標籤，不是條件，所以 situation 是 null；第 3 段是適用順序，算規定，不是 scope）
+  {{"subject": "適用順序", "target": "交換學生", "situation": null, "value": "不適用第五條規定,依交換學生辦法辦理", "approver": null, "quote": "交換學生之請假,不適用第五條規定"}}]}},
+ {{"index": 4, "topics": [], "scope": null, "rules": [
+  {{"subject": "申請期限", "target": "學生", "situation": null, "value": "應於開學前申請", "approver": null, "quote": "應於開學前申請"}},
+  {{"subject": "逾期申請", "target": null, "situation": "逾期申請者", "value": "不予受理", "approver": null, "quote": "逾期申請者,不予受理"}},
+  {{"subject": "逾期申請例外", "target": null, "situation": "經系主任同意者", "value": "不在此限", "approver": "系主任", "quote": "但經系主任同意者,不在此限"}}]}}]}}
+（第 2 段的「申請期間」是標籤，不是條件，所以 situation 是 null；第 3 段是適用順序，算規定，不是 scope；
+ 第 4 段：「除情況急迫者外」是例外說法，situation 是 null；「逾期申請者」是條件不是人，放 situation；但書另外拆成一條）
 
 【topics】
 從這個清單選出每個段落涉及的主題（可以多選，清單以外的不要寫）：
@@ -136,6 +160,35 @@ def _situation(situation, subject):
     return situation
 
 
+def _fix_fields(rule: dict) -> dict:
+    """AI 常放錯欄位的三種情況，用程式統一（一般規則，比對時同一件事才會在同一個欄位）：
+    1. target 寫成條件（以「者」結尾＋條件用語，例如「無故未出席者」）→ 移到 situation，target 改 null
+    2. situation 只是例外說法（「除情況急迫者外」「情況急迫者外」）→ null：代表這條講的是一般情況
+    3. situation 有數字門檻（「公假超過3日者」「請假日數逾5日者」）→ 併回 value 開頭，situation 改 null
+       「一年級」「停修後」這種不是數字門檻的條件不動；日期（「9月22日前」）也不算門檻"""
+    t, sit, val = rule["target"], rule["situation"], rule["value"]
+    if t and CONDITION_TARGET.search(t) and CONDITION_WORDS.search(t):
+        sit = t if not sit else f"{t}，{sit}"
+        t = None
+    if sit and EXCEPT_PHRASE.match(norm(sit)):
+        sit = None
+    if sit and NUM_THRESHOLD.search(sit):
+        val = sit if not val else (val if norm(sit) in norm(val) else f"{sit}，{val}")
+        sit = None
+    return dict(rule, target=t, situation=sit, value=val)
+
+
+def _provisos_missing(text: str, rules: list) -> list:
+    """段落裡的但書，有沒有被拆成規定或寫進 value；回傳沒拆到的但書原文"""
+    missing = []
+    for m in PROVISO.finditer(norm(text)):
+        core = m.group(1)[:6]                                   # 但書條件的開頭幾個字，例如「經核可抵免」
+        if not any(core in norm((x["quote"] or "") + (x["rule"]["value"] or "") + (x["rule"]["situation"] or ""))
+                   for x in rules):
+            missing.append(m.group(0))
+    return missing
+
+
 def _check(answer, batch: list) -> tuple:
     """檢查 AI 回答。回傳 ({index: {"topics", "scope", "rules", "warnings"}}, problems)"""
     if not isinstance(answer, dict) or not isinstance(answer.get("passages"), list):
@@ -154,6 +207,7 @@ def _check(answer, batch: list) -> tuple:
                 continue
             rule = {k: _clean_value(r.get(k)) for k in RULE_FIELDS}
             rule["situation"] = _situation(rule["situation"], rule["subject"])
+            rule = _fix_fields(rule)
             if not any(rule.values()):
                 continue
             quote = _clean_value(r.get("quote")) or ""
@@ -168,6 +222,10 @@ def _check(answer, batch: list) -> tuple:
             problems.append(f"[{item['index']}] {p['location']} 有「特別規定／優先適用／不適用」，是適用順序的規定，"
                             f"要拆成 subject「適用順序」的規定，不能只放 scope")
             warnings.append("段落寫了適用順序（特別規定、優先適用或不適用），但沒有拆成「適用順序」規定，需人工確認")
+        for pv in _provisos_missing(p["text"], rules):
+            problems.append(f"[{item['index']}] {p['location']} 的但書「{pv}」沒有拆出來：要另外拆成一條規定"
+                            f"（situation 寫但書的條件，value 寫「不在此限」或「依其規定」），或寫進 value")
+            warnings.append(f"但書「{pv}」沒有拆成規定，需人工確認")
         out[item["index"]] = {"topics": topics, "scope": scope, "rules": rules, "warnings": warnings}
     missing = [i for i in range(1, len(batch) + 1) if i not in out]
     if missing:
