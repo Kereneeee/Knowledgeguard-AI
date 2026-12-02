@@ -1,76 +1,148 @@
-"""跑完整流程：Retrieval → Extraction → Verification →（證據不足就回 Retrieval）→ Integration。
-用法：python run_pipeline.py            # 跑所有假資料組別
-      python run_pipeline.py P1 P3      # 只跑指定組別"""
-import asyncio, json, sys
+"""跑完整流程，所有工具都透過 MCP Server 呼叫：
+Retrieval → Extraction → Verification →（證據不足就回 Retrieval 重找）→ Integration。
+用法：python run_pipeline.py            # 真工具（kg_tools.server）＋Gemini 判斷，跑答案表 10 組，
+                                        # 寫 results_system2/case_XX.json 並在 scores.csv 記一筆分數
+      python run_pipeline.py 2 8        # 只跑第 2、8 組
+      python run_pipeline.py --stub     # 假工具＋規則版判斷，不用 API key，只確認 Agent 流程能跑（分數不算）
+需要環境變數 GEMINI_API_KEY（rule_extraction 和 Verification 都會用到）。"""
+import asyncio, csv, glob, os, sys
 from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
-from agents import *
-from stub_data import PAIRS
+from mcp.client.stdio import get_default_environment, stdio_client
+from agents import ExtractionAgent, IntegrationAgent, Packet, RetrievalAgent, ToolClient, ToolError, VerificationAgent
 
-# 換成真的 MCP Server 時，只改這一行（例如 ["python", "../kg_mcp/server.py"]）
-SERVER_CMD = [sys.executable, "mcp_server_stub.py"]
+ROOT = os.path.dirname(os.path.abspath(__file__))
+REAL_SERVER = [sys.executable, "-m", "kg_tools.server"]
+STUB_SERVER = [sys.executable, os.path.join(ROOT, "mcp_server_stub.py")]
+SERVER_CMD = REAL_SERVER
 MAX_RETRY = 1
-USING_STUB = any("mcp_server_stub" in c for c in SERVER_CMD)   # 還在用假工具時，分數不能當成績
+DOCS_DIR = os.environ.get("KG_DOCS", os.path.join(ROOT, "docs"))
+PASS_ENV = ("GEMINI_API_KEY", "KG_DB_PATH", "LLM_MODEL", "PYTHONIOENCODING")   # MCP 預設不把環境變數傳給 server
 
 
-async def run_pair(tc: ToolClient, pair_id: str, a: str, b: str, ver=None) -> Packet:
-    pk = Packet(pair_id, a, b)
-    ret, ext, ver = RetrievalAgent(), ExtractionAgent(), ver or VerificationAgent()
-    await ret.run(tc, pk)
+def using_stub():
+    return any("mcp_server_stub" in c for c in SERVER_CMD)    # 還在用假工具時，分數不能當成績
+
+
+def gold_pairs():
+    """答案表的組別：{"Q1": (文件1, 文件2, 正確答案, {"a": 路徑, "b": 路徑})}"""
+    out = {}
+    for r in csv.DictReader(open(os.path.join(ROOT, "gold.csv"), encoding="utf-8")):
+        find = lambda d: glob.glob(os.path.join(DOCS_DIR, "**", f"{d}_*.pdf"), recursive=True)[0]
+        out[f"Q{r['q']}"] = (r["doc1"], r["doc2"], r["expected"], {"a": find(r["doc1"]), "b": find(r["doc2"])})
+    return out
+
+
+async def verify(tc, pk, ret, ext, ver):
+    """Verification；證據不足就回 Retrieval 換個方式重找（最多 MAX_RETRY 次）。"""
     for attempt in range(MAX_RETRY + 1):
-        await ext.run(tc, pk)
         await ver.run(tc, pk)
         if pk.need and attempt < MAX_RETRY:
             await ret.search_again(tc, pk)          # 回圈：Missing evidence → search again
+            await ext.run(tc, pk)                   # 每份文件的規則已經拆過，這裡只重新挑 rule，不會再呼叫 AI
         else:
             break
-    if pk.need:                                      # 重找後還是不行
+    if pk.need and not pk.findings:
         pk.findings = [ver._f(pk, None, None, "Insufficient", pk.need)]
-    return pk
 
 
-async def run_all(ids=None, pairs=PAIRS, ver=None):
-    params = StdioServerParameters(command=SERVER_CMD[0], args=SERVER_CMD[1:])
+async def run_all(ids=None, pairs=None, ver=None):
+    """pairs：{組別: (文件A, 文件B, 正確答案或 None[, {"a": 路徑, "b": 路徑}])}；不給就用答案表（假工具時用 stub_data）。"""
+    if pairs is None:
+        from stub_data import PAIRS
+        pairs = PAIRS if using_stub() else gold_pairs()
+    ver = ver or VerificationAgent()
+    env = {**get_default_environment(), **{k: os.environ[k] for k in PASS_ENV if k in os.environ}}
+    params = StdioServerParameters(command=SERVER_CMD[0], args=SERVER_CMD[1:], cwd=ROOT, env=env)
     async with stdio_client(params) as (r, w):
         async with ClientSession(r, w) as session:
             await session.initialize()
             tc = ToolClient(session)
-            packets = []
-            for pid, (a, b, _) in pairs.items():
+            jobs = []
+            # 第一階段：每組先做 Retrieval＋Extraction。rule_extraction 的 AI 呼叫在 server 那邊，
+            # Verification 的在這邊；兩邊各自整份覆寫 llm_cache.json，交錯呼叫會把對方存的答案蓋掉，所以分兩階段
+            for pid, (a, b, _exp, *rest) in pairs.items():
                 if ids and pid not in ids:
                     continue
+                pk, tc.pair = Packet(pid, a, b, paths=rest[0] if rest else {}), pid
                 try:
-                    packets.append(await run_pair(tc, pid, a, b, ver))
-                except ToolError as e:                   # 單組出錯不影響其他組
-                    pk = Packet(pid, a, b)
-                    pk.findings = [VerificationAgent()._f(pk, None, None, "ERROR", f"工具錯誤（多半是假工具不認得這組文件）：{e}")]
-                    packets.append(pk)
-            run_all.packets = packets
-            return IntegrationAgent().run(packets), tc.trace
+                    ret, ext = RetrievalAgent(), ExtractionAgent()
+                    await ret.run(tc, pk)
+                    await ext.run(tc, pk)
+                    jobs.append((pk, ret, ext))
+                except ToolError as e:               # 單組出錯不影響其他組
+                    pk.findings = [ver._f(pk, None, None, "ERROR", f"工具錯誤：{e}")]
+                    jobs.append((pk, None, None))
+            # 第二階段：Verification（證據不足就回 Retrieval 重找）
+            for pk, ret, ext in jobs:
+                if ret is None:
+                    continue
+                tc.pair = pk.pair_id
+                try:
+                    await verify(tc, pk, ret, ext, ver)
+                except ToolError as e:
+                    pk.findings = [ver._f(pk, None, None, "ERROR", f"工具錯誤：{e}")]
+            run_all.packets = [pk for pk, *_ in jobs]
+            return IntegrationAgent().run(run_all.packets), tc.trace
 
 
-def write_results(report, trace, out_dir="results_system2"):
-    """每組文件寫成 results_system2/case_XX.json（格式同 mock_data，可直接給 grade.py --system 2）。"""
-    from format1 import to_format1, write_case
+def to_output(pk, report, trace, case_id=None):
+    """一組文件的結果轉成格式一（後端回傳格式）。"""
+    from format1 import to_format1, to_format1_llm
+    mine = [f for f in report if f["pair"] == pk.pair_id]
+    tr = [t for t in trace if t.get("pair") == pk.pair_id]
+    if any(f["label"] == "ERROR" for f in mine if "label" in f):
+        return to_format1(pk, [], tr, case_id, status="error", error=mine[0]["reason"])
+    if mine and "sources" not in mine[0]:            # LLM 版 Verification（格式一 finding）
+        return to_format1_llm(pk, mine, tr, case_id=case_id)
+    return to_format1(pk, mine, tr, case_id=case_id)
+
+
+def main(argv):
+    global SERVER_CMD
+    flags = {a for a in argv if a.startswith("--")}
+    nums = [a for a in argv if not a.startswith("--")]
+    if "--stub" in flags:
+        SERVER_CMD = STUB_SERVER
+        report, trace = asyncio.run(run_all([n.upper() for n in nums] or None))
+        for f in report:
+            print(f"[{f['pair']}] {f['label']}（{f['label_zh']}）｜{f['topic']}｜{f['reason']}")
+            for w in f.get("warnings", []):
+                print("    ⚠", w)
+        print(f"\n工具呼叫共 {len(trace)} 次（假工具，分數不算）")
+        return
+    if not os.environ.get("GEMINI_API_KEY"):
+        sys.exit('找不到 API key，請先在終端機執行：$env:GEMINI_API_KEY="你的key"')
+    from kg_core import call_llm
+    from verification_llm import LLMVerificationAgent
+    from format1 import write_case
+    gold = gold_pairs()
+    report, trace = asyncio.run(run_all([f"Q{n}" for n in nums] or None, gold, LLMVerificationAgent(call_llm)))
+    ok = tot = 0
     for pk in run_all.packets:
-        n = int("".join(ch for ch in pk.pair_id if ch.isdigit()))
-        mine = [f for f in report if f["pair"] == pk.pair_id]
-        tr = [t for t in trace if t.get("pair") == pk.pair_id] or trace
-        if mine and "sources" not in mine[0]:       # LLM 版 Verification（格式一 finding）
-            from format1 import to_format1_llm
-            data = to_format1_llm(pk, mine, tr, case_id=n)
-        else:
-            data = to_format1(pk, mine, tr, case_id=n)
-        print("寫入", write_case(data, out_dir))
+        n = int(pk.pair_id[1:])
+        data = to_output(pk, report, trace, case_id=n)
+        write_case(data, os.path.join(ROOT, "results_system2"))
+        expected = gold[pk.pair_id][2]
+        print(f"\n第 {n} 組 {pk.doc_a} vs {pk.doc_b}（答案 {expected}）送出 {len(pk.matches)} 組段落")
+        for note in pk.notes:
+            if note.startswith("重找") or "沒有拆出來" in note:
+                print("   ※", note)
+        for f in data["findings"]:
+            print(f"   {f['a']['doc_id']} {f['a']['location']} <-> {f['b']['doc_id']} {f['b']['location']}"
+                  f" → {f['result']} {f.get('authoritative')} {f['reason'][:50]}")
+        v = data["final_verdict"]
+        hit = data["status"] == "ok" and v["result"] == expected
+        ok += hit; tot += 1
+        print(f"   整組：{v['result']} 以 {v['authoritative']} 為準 {'✔' if hit else '✘ 答案是 ' + expected}"
+              + (f"（{data['error']}）" if data["status"] != "ok" else ""))
+    calls = {}
+    for t in trace:
+        calls[t["tool"]] = calls.get(t["tool"], 0) + 1
+    print(f"\n對 {ok}/{tot}　工具呼叫：" + "、".join(f"{k} {v} 次" for k, v in calls.items()))
+    if tot:
+        from score import append_score
+        append_score("System2-pipeline", ok, 0, tot, "run_pipeline.py（MCP）")
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a != "--write"]
-    report, trace = asyncio.run(run_all(args or None))
-    if "--write" in sys.argv:
-        write_results(report, trace)
-    for f in report:
-        print(f"[{f['pair']}] {f['label']}（{f['label_zh']}）｜{f['subject']}｜{f['reason']}")
-        for w in f.get("warnings", []):
-            print("    ⚠", w)
-    print(f"\n工具呼叫共 {len(trace)} 次")
+    main(sys.argv[1:])

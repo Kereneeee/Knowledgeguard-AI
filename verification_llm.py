@@ -1,47 +1,48 @@
-"""接上珮君的 verification_agent.py（verify_pair / final_verdict）。
-用法：把她的 verification_agent.py 放在這個資料夾，然後
-    from verification_llm import LLMVerificationAgent
-    run_pair(..., ver=LLMVerificationAgent(call_llm))   # call_llm 傳 kg_core 的 call_llm
-Packet 裡的段落配對、規則欄位照舊由 Retrieval／Extraction Agent 提供；判斷與檢查交給她的函式。"""
-import asyncio, re
-from agents import VerificationAgent
+"""LLM 版 Verification Agent：判斷交給珮君的 verification_agent.verify_pair（Gemini），
+新舊／層級比較和引用檢查都透過 MCP 工具（version_date_compare、evidence_check）。
+用法：run_all(..., ver=LLMVerificationAgent(call_llm))   # call_llm 傳 kg_core 的 call_llm"""
+import asyncio
+from agents import VerificationAgent, split_pid
 
 
 class LLMVerificationAgent(VerificationAgent):
     name = "Verification Agent"
 
     def __init__(self, call_llm):
-        import verification_agent as va            # 她的檔案
+        import verification_agent as va            # 珮君的檔案
         self.va, self.call_llm = va, call_llm
 
-    def _docs(self, pk):
-        out = {}
-        for d in (pk.doc_a, pk.doc_b):
-            m = pk.docs[d]; v = m.get("version") or ""
-            out[d] = {"doc_id": d, "title": m.get("title") or m["file"], "issuer": m.get("issuer"),
-                      "level": m.get("level"), "date": m.get("date"),
-                      "term": (re.match(r"\d+-\d", v).group(0) if re.match(r"\d+-\d", v) else m.get("term")),
-                      "date_text": m.get("date_text")}
-        return out
-
     def _pair(self, pk, a, b):
-        def side(pid, d):
-            r = pk.rules[pid]
-            return {"doc_id": d, "location": pid, "text": pk.passage_text[pid],
-                    "rule": {"subject": r.get("subject"), "target": r.get("audience"), "situation": r.get("situation"),
-                             "value": f"{r.get('value')}{r.get('unit') or ''}", "approver": r.get("approver") or None}}
-        return {"a": side(a, pk.doc_a), "b": side(b, pk.doc_b)}
+        def side(pid):
+            doc_id, location = split_pid(pid)
+            return {"doc_id": doc_id, "location": location, "text": pk.passage_text[pid], "rule": pk.rules.get(pid)}
+        return {"a": side(a), "b": side(b)}
 
     async def run(self, tc, pk):
         pk.findings = []
-        rel = await tc.call(self.name, "version_date_compare", doc_a=pk.doc_a, doc_b=pk.doc_b)
-        if rel["relation"] == "old_new_version" and pk.match_mode == "similarity":
-            pk.need = "新舊版必須逐條對齊，目前只比了字面最像的段落"
+        cmp = await self.compare(tc, pk)            # 格式同 compare_docs，直接傳給 verify_pair
+        if not pk.matches:
+            pk.need = "找不到講同一件事的段落"
             return
-        docs = self._docs(pk)
+        docs = {d: pk.docs[d] for d in (pk.doc_a, pk.doc_b)}
         for a, b in pk.matches:
-            if pk.rules[a].get("subject") != pk.rules[b].get("subject"):
-                continue
-            f = await asyncio.to_thread(self.va.verify_pair, self._pair(pk, a, b), docs, self.call_llm)
-            tc.trace.append({"agent": self.name, "tool": "verify_pair", "args": {"pair": [a, b], "result": f["result"]}})
-            pk.findings.append(f)           # 已經是格式一的 finding
+            f = await asyncio.to_thread(self.va.verify_pair, self._pair(pk, a, b), docs, self.call_llm, cmp)
+            f["topic"] = f.get("topic") or pk.match_info.get((a, b), {}).get("topic")
+            tc.trace.append({"pair": pk.pair_id, "agent": self.name, "tool": "verify_pair",
+                             "args": {"pair": [a, b], "result": f["result"]}})
+            await self._evidence(tc, f, a, b)
+            pk.findings.append(f)
+        if all(f["result"] == "Insufficient" for f in pk.findings):
+            pk.need = "每一組段落都證據不足"
+
+    async def _evidence(self, tc, f, a, b):
+        """再用 MCP 的 evidence_check 檢查一次理由的引用；找不到、或拿標題當引用，就降成證據不足。"""
+        if f["result"] == "Insufficient" or not f.get("evidence_quotes"):
+            return
+        chk = await tc.call(self.name, "evidence_check", quotes=f["evidence_quotes"], passage_ids=[a, b])
+        if chk["supported"]:
+            return
+        bad = "、".join(f"「{q}」" for q in chk.get("unsupported_quotes", []))
+        f["warnings"] = f.get("warnings", []) + [f"Evidence Check 找不到引用的原文 {bad}，原本判 {f['result']}，改為證據不足，需人工確認"]
+        f["result"], f["authoritative"], f["authority_basis"] = "Insufficient", None, None
+        f.setdefault("checks", {})["evidence_cited"] = False
