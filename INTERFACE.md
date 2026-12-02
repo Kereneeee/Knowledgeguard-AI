@@ -73,16 +73,36 @@
 回傳：
 ```json
 {"doc_id": "S1",
- "passages": [{"location": "第四點", "topics": ["公假"],
-               "rules": [{"rule": {"subject": "公假核准", "target": "學生", "situation": "參賽公假",
-                                   "value": "超過3日", "approver": "學務長"},
-                          "quote": "公假超過3日者"}],
+ "passages": [{"location": "第四點", "topics": ["公假"], "scope": null,
+               "rules": [{"rule": {"subject": "公假核准", "target": "學生", "situation": null,
+                                   "value": "超過3日者須另陳請學務長核准", "approver": "學務長"},
+                          "quote": "公假超過3日者,除經授課教師及系主任核准外,須另陳請學務長核准"}],
                "warnings": []}]}
 ```
+（上面是格式示意，實際內容以 AI 拆出來的為準）
+
+**每個欄位的定義**（prompt 裡給 AI 的定義，程式也會照這個規則清理）：
+
+| 欄位 | 放什麼 | 不放什麼 |
+|---|---|---|
+| `subject` | 這條規定在管什麼事，10 字內的名詞（「事假核准」「停修申請期限」） | |
+| `target` | 適用的人，照原文寫（「學生」「碩士班研究生」「住宿生」） | 本段沒寫是誰 → `null` |
+| `situation` | 在什麼條件下才適用，只填原文把範圍縮小的條件（「因臨時性比賽無法事前申請者」「加退選截止後」「考試期間因病」） | 標籤（「申請期間」「申請方式」「一般情況」「選課」）、跟 subject 一樣的字 → 程式改成 `null`；期限、數字門檻 → 放 value |
+| `value` | 要求的內容：數字門檻、期限、次數、要不要證明、義務（應、須）或權利（得）、逾期後果。門檻和要求寫在一起（「超過5日者須另經院長核准」） | 只寫「適用」「適用對象」→ 不算規定，程式改放 `scope` |
+| `approver` | 誰核准、核定或受理；「向某人提出申請」也算受理 | 沒寫 → `null` |
+
+數字門檻放 value、不放 situation 的原因：同一件事在兩份文件的門檻不同，正是要抓的矛盾，例如「超過3日」和「逾5日」都要學務長核准。門檻放進 situation 的話，兩條會被當成「情境不同」，就比不到了。這也跟《後端回傳格式》範例裡 `value: "超過3日"` 的放法一致。
+
+- `scope`：只說明適用範圍、沒有實際規範的段落（例如「本注意事項適用於…」「適用對象：…」），`rules` 是空的，範圍照原文寫在 `scope`。段落同時有範圍和規定時兩個都有；其他段落是 `null`。
 - `value` 是原文用詞的**字串**，沒有另外的 `unit`；原文沒寫的欄位是 `null`。
 - `quote` 由程式確認一定在段落原文裡；AI 改寫過的引用重問一次還不對，`warnings` 會寫「需人工確認」。
 - 一段可能拆出**好幾條**規定，所以 `rules` 是 list。
 - 「(刪除)」的條文不送 AI，`rules` 是空的。
+- **原文相同的段落拆出相同的結果**：例如新舊版沒改的條文 R3、R5 第二條。原文跟資料庫裡已拆過、而且沒有警告的段落相同時，直接沿用那份結果，不再問 AI。
+
+> ⚠️ **比對兩條 rule 時，不能用字串完全相等**（`==`）。
+> `subject`、`situation`、`value`、`approver` 都是 AI 照原文寫的自由文字，同一件事在兩份文件的寫法幾乎不會一模一樣，例如「授課教師及系主任」和「系主任」、「超過3日」和「逾 5 日」。
+> 「情境相同、數值不同才算矛盾」要交給 Verification Agent（`verify_pair`，由 AI 判斷）來比，或至少先做 `norm()` 再比相似度。不要用 `ra["situation"] == rb["situation"]` 篩掉配對。
 
 ### 2.4 `version_date_compare(doc_a, doc_b)`
 
@@ -140,6 +160,7 @@ finding 的 `a.rule`、`b.rule` 只能放一條，但 `rule_extraction` 一段�
 5. **Verification**（`agents.py`、`verification_llm.py`）：
    - `rel["relation"] == "old_new_version"` 改成 `rel["same_title"]`；`prevails` 改成 `higher`；`older` 改成「`same_title` 時不是 `newer` 的那份」。
    - 拿掉 `if ra["subject"] != rb["subject"]: continue`。AI 寫的 subject 是自由文字（「公假核准」和「公假申請」），兩邊很少完全一樣；配對時已經依主題篩過了。
+   - `_judge` 裡 `(ra["audience"], ra["situation"]) != (rb["audience"], rb["situation"])`、`ra["value"] == rb["value"]` 這類字串完全相等的比較也一樣，見 2.3 的 ⚠️。建議改用 `LLMVerificationAgent`（`verify_pair`）判斷。
 6. **欄位名稱**：
    - `audience` 改 `target`、`span` 改 `quote`，拿掉 `unit`。
    - `rule` 直接原樣放進 finding。現在的 `f"{value}{unit}"` 在 value 沒有值時會變成字串 `"None"`。

@@ -92,12 +92,12 @@ def test_rule_extraction_returns_one_object(tmp_path, monkeypatch):
     sys.path.insert(0, ROOT)
     from kg_tools import server
     monkeypatch.setenv("KG_DB_PATH", str(tmp_path / "t.sqlite"))
-    fake = lambda doc_id, passages, title=None: [
-        {"doc_id": doc_id, "location": p["location"], "topics": ["公假"],
+    fake = lambda doc_id, passages, title=None, known=None: [
+        {"doc_id": doc_id, "location": p["location"], "topics": ["公假"], "scope": None,
          "rules": [{"rule": {"subject": "公假核准", "target": "學生", "situation": None, "value": "超過3日", "approver": "學務長"},
                     "quote": "公假超過3日者"}], "warnings": []} for p in passages]
     monkeypatch.setattr(server, "extract_rules", fake)
     out = server.rule_extraction("S1", location="第四點", text="(二)公假超過3日者,須另陳請學務長核准。")
     assert list(out) == ["doc_id", "passages"] and out["doc_id"] == "S1"
-    assert out["passages"] == [{"location": "第四點", "topics": ["公假"], "rules": fake("S1", [{"location": "x"}])[0]["rules"],
+    assert out["passages"] == [{"location": "第四點", "topics": ["公假"], "scope": None, "rules": fake("S1", [{"location": "x"}])[0]["rules"],
                                 "warnings": []}]

@@ -21,10 +21,10 @@ from kg_tools import store                                    # noqa: E402
 from kg_tools.document_parser import parse_document           # noqa: E402
 from kg_tools.evidence_check import evidence_check            # noqa: E402
 from kg_tools.passage_retrieval import retrieve, similarity   # noqa: E402
-from kg_tools.rule_extraction import extract_rules            # noqa: E402
+from kg_tools.rule_extraction import DELETED, extract_rules   # noqa: E402
 from kg_tools.topics import TOPICS, keyword_topics            # noqa: E402
 from kg_tools.version_compare import version_date_compare     # noqa: E402
-from verification_agent import compare_docs                  # noqa: E402
+from verification_agent import compare_docs, norm            # noqa: E402
 
 PDFS = {os.path.basename(p).split("_")[0]: p for p in glob.glob(os.path.join(ROOT, "docs", "*", "*.pdf"))}
 
@@ -195,7 +195,7 @@ def test_rule_extraction_batches_and_deleted(P):
     seen = []
 
     def llm(prompt):
-        n = prompt.count("位置：")
+        n = prompt.split("【段落】")[1].count("位置：")                    # 只算要拆的段落（範例裡的不算）
         seen.append(n)
         return json.dumps({"passages": [{"index": i, "topics": [], "rules": []} for i in range(1, n + 1)]})
     rows = extract_rules("R5", passages, call_llm=llm)
@@ -218,6 +218,105 @@ def test_store_rules_roundtrip(P):
     assert store.load_rules(conn, "S1")["第四點"] == rows[0]
     store.save(conn, P["S1"])                                           # 重新解析：舊的拆解結果作廢
     assert store.load_rules(conn, "S1") == {}
+
+
+def test_prompt_field_definitions():
+    # 欄位定義和正反例：標籤不是條件、期限放 value、只有適用範圍的段落放 scope
+    llm = fake_llm(GOOD)
+    extract_rules("S1", [{"location": "第四點", "text": S1_P4}], call_llm=llm)
+    p = llm.calls[0]
+    for words in ["situation：在什麼條件下才適用", "「申請期間」「申請方式」「一般情況」", "期限或數字門檻",
+                  "value：要求的內容", "approver：誰核准、核定或受理", "scope", "同樣的句子一定拆成同樣的欄位"]:
+        assert words in p, words
+    example = p.split("【範例】")[1].split("【topics】")[0]
+    assert all(code not in example for code in PDFS), "範例要用虛構的段落，不能用 14 份文件的原文"
+
+
+def test_label_situation_becomes_null():
+    ans = {"passages": [{"index": 1, "topics": [], "rules": [
+        {"subject": "公假核准", "target": "學生", "situation": "申請期間", "value": "超過3日", "approver": None, "quote": "公假超過3日者"},
+        {"subject": "公假核准", "target": "學生", "situation": "一般情況", "value": "3日以內", "approver": None, "quote": "公假3日以內者"},
+        {"subject": "公假核准", "target": "學生", "situation": "公假核准", "value": "x", "approver": None, "quote": "公假3日以內者"},
+        {"subject": "公假補辦", "target": "學生", "situation": "因臨時性賽事無法事先申請者", "value": "一週內補辦", "approver": None,
+         "quote": "公假3日以內者"}]}]}
+    rows = extract_rules("S1", [{"location": "第四點", "text": S1_P4}], call_llm=fake_llm(ans))
+    assert [x["rule"]["situation"] for x in rows[0]["rules"]] == [None, None, None, "因臨時性賽事無法事先申請者"]
+
+
+def test_scope_only_passage():
+    text = "本注意事項適用於本系學士班、碩士班學生。"
+    # AI 照指示回 scope、rules 空的
+    ok = {"passages": [{"index": 1, "topics": [], "scope": "本注意事項適用於本系學士班、碩士班學生", "rules": []}]}
+    rows = extract_rules("S1", [{"location": "第二點", "text": text}], call_llm=fake_llm(ok))
+    assert rows[0]["rules"] == [] and rows[0]["scope"] == "本注意事項適用於本系學士班、碩士班學生"
+    # AI 硬拆成「value＝適用本注意事項」→ 程式改放進 scope，不算規定
+    forced = {"passages": [{"index": 1, "topics": [], "rules": [
+        {"subject": "適用對象", "target": "本系學士班、碩士班學生", "situation": None, "value": "適用本注意事項", "approver": None,
+         "quote": "本注意事項適用於本系學士班、碩士班學生"}]}]}
+    rows = extract_rules("S1", [{"location": "第二點", "text": text}], call_llm=fake_llm(forced))
+    assert rows[0]["rules"] == [] and rows[0]["scope"] == "本注意事項適用於本系學士班、碩士班學生"
+    # 一般的段落 scope 是 null
+    rows = extract_rules("S1", [{"location": "第四點", "text": S1_P4}], call_llm=fake_llm(GOOD))
+    assert rows[0]["scope"] is None
+
+
+def test_same_text_same_result(P):
+    # R3、R5 原文相同的條文：沿用之前拆好的結果，不再問 AI，拆出來一模一樣
+    r3 = {p["location"]: p for p in P["R3"]["passages"]}
+    r5 = {p["location"]: p for p in P["R5"]["passages"]}
+    same = [loc for loc in r3 if loc in r5 and r3[loc]["text"] == r5[loc]["text"]]
+    assert "第二條" in same
+
+    def llm_for(tag):
+        def llm(prompt):
+            n = prompt.split("【段落】")[1].count("位置：")
+            llm.asked += n
+            return json.dumps({"passages": [{"index": i, "topics": [], "rules": [{"subject": tag, "target": None, "situation": None,
+                               "value": tag, "approver": None, "quote": ""}]} for i in range(1, n + 1)]}, ensure_ascii=False)
+        llm.asked = 0
+        return llm
+    a = llm_for("第一次")
+    rows3 = extract_rules("R3", P["R3"]["passages"], call_llm=a, max_retry=0)
+    known = {norm(p["text"]): r for p, r in zip(P["R3"]["passages"], rows3)}
+    for r in known.values():
+        r["warnings"] = []                                              # 假 AI 的 quote 是空的，這裡只測沿用
+    b = llm_for("第二次")
+    rows5 = extract_rules("R5", P["R5"]["passages"], call_llm=b, max_retry=0, known=known)
+    by5 = {r["location"]: r for r in rows5}
+    for loc in same:
+        assert by5[loc]["rules"][0]["rule"]["value"] == "第一次", loc     # 沿用 R3 的結果
+        assert by5[loc]["doc_id"] == "R5" and by5[loc]["location"] == loc
+    changed = [p for p in P["R5"]["passages"] if norm(p["text"]) not in known and not DELETED.match(norm(p["text"]))]
+    assert b.asked == len(changed)                                      # 只問原文不同的段落
+
+
+def test_duplicate_text_asked_once():
+    ps = [{"location": "第一條", "text": S1_P4}, {"location": "第九條", "text": S1_P4}]
+    llm = fake_llm(GOOD)
+    rows = extract_rules("X", ps, call_llm=llm)
+    assert llm.calls[0].split("【段落】")[1].count("位置：") == 1
+    assert rows[0]["rules"] == rows[1]["rules"] and rows[1]["location"] == "第九條"
+
+
+def test_store_known_rules_and_scope(P, tmp_path):
+    import sqlite3
+    db = str(tmp_path / "old.sqlite")
+    old = sqlite3.connect(db)                                           # 舊版資料庫沒有 scope 欄位
+    old.execute("CREATE TABLE rules (doc_id TEXT, location TEXT, topics TEXT, rules TEXT, warnings TEXT, "
+                "extracted_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (doc_id, location))")
+    old.commit(); old.close()
+    conn = store.connect(db)
+    store.save(conn, P["S1"])
+    p4 = next(p for p in P["S1"]["passages"] if p["location"] == "第四點")
+    rows = extract_rules("S1", [p4], call_llm=fake_llm(GOOD))
+    rows[0]["scope"] = "範圍"
+    store.save_rules(conn, rows)
+    assert store.load_rules(conn, "S1")["第四點"]["scope"] == "範圍"
+    k = store.known_rules(conn)
+    assert k[norm(p4["text"])]["rules"] == rows[0]["rules"]
+    bad = extract_rules("S1", [p4], call_llm=fake_llm("壞掉", "還是壞掉"))   # 有警告的結果不給別人沿用
+    store.save_rules(conn, bad)
+    assert norm(p4["text"]) not in store.known_rules(conn)
 
 
 # ---------------- Passage Retrieval：mode ----------------

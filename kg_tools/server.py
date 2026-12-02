@@ -87,9 +87,12 @@ def rule_extraction(doc_id: str, location: str | None = None, text: str | None =
     doc_id：已經用 document_parser 解析過的文件代號。
     location：只拆這一段（例如 "第五條"）；不給就拆整份文件。
     text：直接給要拆的文字（例如段落裡的一小段），這時 location 必填，doc_id 可以是還沒解析過的。
-    回傳 {"doc_id", "passages": [每段一筆 {"location", "topics": [主題],
+    回傳 {"doc_id", "passages": [每段一筆 {"location", "topics": [主題], "scope": 適用範圍或 null,
            "rules": [{"rule": {subject, target, situation, value, approver}, "quote": 原文}], "warnings": []}]}
     rule 的值盡量取原文用詞，原文沒寫的填 null；quote 由程式確認一定在原文裡。
+    只說明適用範圍、沒有實際規範的段落：rules 是空的，範圍寫在 scope。
+    原文跟資料庫裡拆過的段落相同時（例如新舊版沒改的條文），直接沿用之前的結果，不再問 AI。
+    situation、value 是自由文字，比對兩條 rule 時不能用字串完全相等。
     """
     conn = store.connect()
     try:
@@ -104,7 +107,7 @@ def rule_extraction(doc_id: str, location: str | None = None, text: str | None =
             if not passages:
                 raise ValueError(f"{doc_id} 沒有「{location}」這一段")
         with contextlib.redirect_stdout(sys.stderr):          # call_llm 重試時會 print；stdout 是 MCP 的通訊管道，不能寫
-            rows = extract_rules(doc_id, passages, title=title)
+            rows = extract_rules(doc_id, passages, title=title, known=store.known_rules(conn))
         if text is None:
             store.save_rules(conn, rows)
         return {"doc_id": doc_id, "passages": [{k: v for k, v in r.items() if k != "doc_id"} for r in rows]}

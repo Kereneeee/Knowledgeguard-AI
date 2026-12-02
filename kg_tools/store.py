@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS passages (
     PRIMARY KEY (doc_id, seq)
 );
 CREATE TABLE IF NOT EXISTS rules (
-    doc_id TEXT, location TEXT, topics TEXT, rules TEXT, warnings TEXT,
+    doc_id TEXT, location TEXT, topics TEXT, rules TEXT, warnings TEXT, scope TEXT,
     extracted_at TEXT DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (doc_id, location)
 );
@@ -37,6 +37,8 @@ def connect(db_path: str = None) -> sqlite3.Connection:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     conn = sqlite3.connect(path)
     conn.executescript(SCHEMA)
+    if "scope" not in [c[1] for c in conn.execute("PRAGMA table_info(rules)")]:   # 舊的資料庫：補上 scope 欄位
+        conn.execute("ALTER TABLE rules ADD COLUMN scope TEXT")
     return conn
 
 
@@ -76,13 +78,30 @@ def load(conn, doc_id: str):
 def save_rules(conn, rows: list) -> None:
     """存 Rule Extraction 的結果（每段一筆）"""
     with conn:
-        conn.executemany("INSERT OR REPLACE INTO rules (doc_id, location, topics, rules, warnings) VALUES (?,?,?,?,?)",
+        conn.executemany("INSERT OR REPLACE INTO rules (doc_id, location, topics, rules, warnings, scope) VALUES (?,?,?,?,?,?)",
                          [(r["doc_id"], r["location"], json.dumps(r["topics"], ensure_ascii=False),
-                           json.dumps(r["rules"], ensure_ascii=False), json.dumps(r["warnings"], ensure_ascii=False))
-                          for r in rows])
+                           json.dumps(r["rules"], ensure_ascii=False), json.dumps(r["warnings"], ensure_ascii=False),
+                           r.get("scope")) for r in rows])
 
 
 def load_rules(conn, doc_id: str) -> dict:
-    """{location: {"doc_id", "location", "topics", "rules", "warnings"}}；沒跑過 Rule Extraction 就是空的"""
-    return {loc: {"doc_id": doc_id, "location": loc, "topics": json.loads(t), "rules": json.loads(r), "warnings": json.loads(w)}
-            for loc, t, r, w in conn.execute("SELECT location, topics, rules, warnings FROM rules WHERE doc_id = ?", (doc_id,))}
+    """{location: {"doc_id", "location", "topics", "scope", "rules", "warnings"}}；沒跑過 Rule Extraction 就是空的"""
+    return {loc: {"doc_id": doc_id, "location": loc, "topics": json.loads(t), "scope": sc, "rules": json.loads(r),
+                  "warnings": json.loads(w)}
+            for loc, t, sc, r, w in conn.execute("SELECT location, topics, scope, rules, warnings FROM rules WHERE doc_id = ?",
+                                                 (doc_id,))}
+
+
+def known_rules(conn) -> dict:
+    """{norm(段落原文): {"topics", "scope", "rules", "warnings"}}：拆過、而且沒有警告的段落。
+    給 rule_extraction 沿用：原文相同的段落（新舊版沒改的條文）拆出一樣的結果，也不用再花 AI 額度。
+    同一段原文出現在好幾份文件時，用最早拆的那一筆。"""
+    from verification_agent import norm
+    out = {}
+    rows = conn.execute("SELECT p.text, r.topics, r.scope, r.rules, r.warnings FROM rules r "
+                        "JOIN passages p ON p.doc_id = r.doc_id AND p.location = r.location ORDER BY r.rowid")
+    for text, t, sc, r, w in rows:
+        if json.loads(w):
+            continue
+        out.setdefault(norm(text), {"topics": json.loads(t), "scope": sc, "rules": json.loads(r), "warnings": []})
+    return out
