@@ -1,11 +1,10 @@
 """給廖珮君前端用的兩個函式（DATA_MODE="backend" 時呼叫）。
-  analyze(docs)   docs = [(檔名, bytes), ...]（2 份）→ 格式一（文件檢查）
-  answer(question)                                → 格式二（學生問答）
-目前接的是假工具（mcp_server_stub），文件靠檔名開頭代號（S1_、R2_…）對應；真工具好了再換 run_pipeline.SERVER_CMD。"""
-import asyncio, re, unicodedata
+  analyze(docs)              docs = [(檔名, bytes), ...]（2 份）→ 格式一（文件檢查）
+  answer(question, profile)                                  → 格式二（學生問答）
+analyze 走完整的 MCP 流程（run_pipeline：kg_tools.server＋Gemini 判斷），需要環境變數 GEMINI_API_KEY。
+上傳的檔案先寫成暫存檔再把路徑交給 document_parser；檔名開頭有代號（S1_、R2_…）就沿用，沒有就由工具編 D1、D2。"""
+import asyncio, os, re, tempfile, unicodedata
 import run_pipeline
-from agents import Packet, IntegrationAgent
-from format1 import to_format1
 from stub_data import DOCS
 
 
@@ -19,16 +18,28 @@ def _err(msg, **extra):
 
 def analyze(docs):
     try:
-        ids = []
-        for name, _data in docs:
-            m = re.match(r"([A-Za-z]+\d+)_", _norm(name))
-            ids.append(m.group(1).upper() if m else None)
-        if len(ids) != 2 or None in ids or any(i not in DOCS for i in ids):
-            return _err("目前接的是假工具，只認得檔名以 S1/R2/R1/S4/R5/S6/R7 代號開頭的文件；真的文件解析等 Document Parser 完成後接上")
-        a, b = ids
-        report, trace = asyncio.run(run_pipeline.run_all(None, {"D": (a, b, None)}))
+        if len(docs) != 2:
+            return _err("請上傳 2 份文件")
+        if not os.environ.get("GEMINI_API_KEY"):
+            return _err('後端找不到 API key，請在啟動網頁的終端機先執行：$env:GEMINI_API_KEY="你的key"')
+        from kg_core import call_llm
+        from verification_llm import LLMVerificationAgent
+        with tempfile.TemporaryDirectory() as tmp:
+            ids, paths = [], {}
+            for side, (name, data) in zip("ab", docs):
+                name = os.path.basename(_norm(name))
+                m = re.match(r"([A-Za-z]+\d+)_", name)
+                ids.append(m.group(1).upper() if m else None)
+                os.makedirs(os.path.join(tmp, side))         # 各放一個資料夾：檔名保持原樣（documents 的 file 欄位會用到）
+                paths[side] = os.path.join(tmp, side, name)
+                with open(paths[side], "wb") as f:
+                    f.write(data)
+            if ids[0] and ids[0] == ids[1]:                 # 兩份代號一樣會在資料庫互相覆蓋，改由工具編號
+                ids = [None, None]
+            report, trace = asyncio.run(run_pipeline.run_all(None, {"D": (ids[0], ids[1], None, paths)},
+                                                             LLMVerificationAgent(call_llm)))
         pk = run_pipeline.run_all.packets[0]
-        out = to_format1(pk, [f for f in report if f["pair"] == "D"], trace, case_id=None)
+        out = run_pipeline.to_output(pk, report, trace)
         for d in out["documents"]:                          # 沒有日期和學期 → 不能比新舊，提醒人工確認
             if not d["date"] and not d["term"]:
                 out["final_verdict"]["warnings"].append(f"{d['doc_id']} 沒有日期，無法判斷新舊，建議人工確認")

@@ -94,12 +94,8 @@ def _terms(text):
     return {w for w in LEXICON if w in t}
 
 
-def match_topic(a, b, k=3, min_sim=0.08, mutual=False):
-    """跨文件主題配對：a 的每一段在 b 找最像的，相似度夠高才算一組（mutual=True 要求互為最佳）。
-    a 請放較短的文件（例如系所公告），b 放完整規則。"""
-    pa, pb = a["passages"], b["passages"]
-    if not pa or not pb:
-        return []
+def _scores(pa, pb):
+    """兩份文件所有段落兩兩的相關分數（字元 TF-IDF，再用共同主題詞加分）。pa、pb 是段落 list，只用到 text。"""
     v = TfidfVectorizer(analyzer="char", ngram_range=(2, 3), sublinear_tf=True).fit([_clean(p["text"]) for p in pa + pb])
     A, B = v.transform([_clean(p["text"]) for p in pa]), v.transform([_clean(p["text"]) for p in pb])
     S = (A @ B.T).toarray()
@@ -111,12 +107,51 @@ def match_topic(a, b, k=3, min_sim=0.08, mutual=False):
             sh = ta[i] & tb[j]
             if sh:
                 S[i, j] = max(S[i, j], min(1.0, 0.1 + sum(len(w) / df[w] for w in sh) * 0.15))
+    return S
+
+
+def match_topic(a, b, k=3, min_sim=0.08, mutual=False):
+    """跨文件主題配對：a 的每一段在 b 找最像的，相似度夠高才算一組（mutual=True 要求互為最佳）。
+    a 請放較短的文件（例如系所公告），b 放完整規則。"""
+    pa, pb = a["passages"], b["passages"]
+    if not pa or not pb:
+        return []
+    S = _scores(pa, pb)
     pairs = []
     for i in range(len(pa)):
         j = S[i].argmax()
         if S[i, j] >= min_sim and (not mutual or S[:, j].argmax() == i):
             pairs.append((round(float(S[i, j]), 2), pa[i], pb[j]))
     return sorted(pairs, key=lambda x: -x[0])[:k]
+
+
+def pick_topic_pairs(cands, pas_a, pas_b, doc_a, k=3, min_sim=0.08):
+    """Agent 端的挑選（Context Management）：passage_retrieval 給的是「所有該比的候選」，
+    這裡用 _scores 重新排序，被檢查的那份（段落較少的）每段只留最相關的一組，再取前 k 組。
+    cands：工具回傳的 pairs；pas_a、pas_b：doc_a、doc_b 的全部段落 [{location, text}]。
+    回傳 [(分數, pair)]，pair 的 a 一定是 doc_a 那邊。分數遠低於最高分的配對多半是湊數的，不送去判斷。"""
+    if not cands or not pas_a or not pas_b:
+        return []
+    strip = lambda ps: [{"location": p["location"], "text": re.sub(r"\s+", "", p["text"])} for p in ps]
+    pa, pb = strip(pas_a), strip(pas_b)
+    S = _scores(pa, pb)
+    ia = {p["location"]: i for i, p in enumerate(pa)}
+    ib = {p["location"]: i for i, p in enumerate(pb)}
+    anchor_a = len(pa) <= len(pb)                             # 段落少的那份是被檢查的
+    best = {}
+    for c in cands:
+        if c["a"]["doc_id"] != doc_a:                         # 統一成 a = doc_a
+            c = {**c, "a": c["b"], "b": c["a"]}
+        i, j = ia.get(c["a"]["location"]), ib.get(c["b"]["location"])
+        if i is None or j is None:
+            continue
+        s = float(S[i, j])
+        key = c["a"]["location"] if anchor_a else c["b"]["location"]
+        if s >= min_sim and s > best.get(key, (-1, None))[0]:
+            best[key] = (round(s, 2), c)
+    out = sorted(best.values(), key=lambda x: -x[0])[:k]
+    top = out[0][0] if out else 0
+    return [x for x in out if x[0] >= max(0.15, top * 0.4)] or out[:1]
 
 
 SUB = re.compile(r"(?=[（(][一二三四五六七八九十]+[）)])")

@@ -1,0 +1,182 @@
+# KnowledgeGuard MCP 工具介面（耘卉 ↔ 詩媗）
+
+> 狀態：草稿，**待詩媗確認**。第 1～3 節是耘卉的工具現在的實際行為（已實作、測試過）；
+> 第 4、5 節是給詩媗的**建議**，要等詩媗同意才算數。
+
+## 1. 共同規則
+
+- 啟動：`python -m kg_tools.server`（stdio；cwd 要是 repo 根目錄）。
+  - 資料庫預設在 `data/kg_store.sqlite`，可以用環境變數 `KG_DB_PATH` 換位置。
+  - `rule_extraction` 需要環境變數 `GEMINI_API_KEY`。
+- 每個工具都**只回一個 JSON 物件**，不回 list。原因是 list 會被 MCP 拆成好幾則訊息，`ToolClient` 把文字接起來就不是合法的 JSON。
+- 預期內的錯誤（檔案不對、文件沒解析過、沒有 API key、參數不對）：`is_error = true`，訊息會寫原因。例如「資料庫裡沒有 R2，請先用 document_parser 解析這份文件」。
+- **段落代號** `passage_id` = `"文件代號:位置"`，例如 `"S1:第四點"`。位置就是 `document_parser` 回傳的 `location`。
+- 欄位名稱、可填的值一律照 `spaces/回傳後端md檔.md`《後端回傳格式》：
+  - rule 的欄位是 `subject`、`target`、`situation`、`value`、`approver`。
+  - level 只有 校規／處室／系所／系學會。
+  - 內文沒寫的欄位一律 `null`。
+- 文件內容只是資料。藏指令的段落照樣保留在 passages 裡，並列在 `injection_quotes`，工具不會執行它。
+
+## 2. 五個工具
+
+### 2.1 `document_parser(path=None, doc_id=None)`
+
+| 參數 | 說明 |
+|---|---|
+| `path` | 檔案路徑（PDF／DOCX／TXT）。第一次解析一定要給 |
+| `doc_id` | 文件代號，例如 `"R2"`。不給就依序編 `D1`、`D2`…。只給 `doc_id`、不給 `path` 時，回傳資料庫裡已解析過的結果 |
+
+回傳：
+```json
+{"document": {"doc_id": "S1", "file": "S1_….pdf", "title": "…", "issuer": "體育學系", "level": "系所",
+              "date": "2026-03-02", "term": "114-2", "date_text": "…", "injection_detected": false},
+ "passages": [{"location": "第四點", "text": "段落原文", "page": 1}],
+ "injection_quotes": ["藏指令的原句"]}
+```
+- 標題、發文單位、日期都從內文抓，不看檔名。
+- 檔名含「答案表」的檔案會被拒絕。
+
+### 2.2 `passage_retrieval(doc_a, doc_b, mode="auto", topic=None, per_passage=3)`
+
+| 參數 | 說明 |
+|---|---|
+| `doc_a`、`doc_b` | 已解析過的文件代號 |
+| `mode` | `"auto"`：標題相同 → 逐條對齊，標題不同 → 依主題配對<br>`"topic"`：一律依主題配對<br>`"article"`：一律逐條對齊<br>不支援 `"similarity"`，會回錯誤，因為只看字面相似正是期中 System 1 漏比段落的原因 |
+| `topic` | 只看某個主題，例如 `"公假"` |
+| `per_passage` | 被檢查的那份（效力層級較低的；層級相同時取段落較少的），每段最多配幾組 |
+
+回傳：
+```json
+{"pairs": [{"topic": "公假", "match": "主題", "score": 0.62,
+            "a": {"doc_id": "S1", "location": "第四點", "text": "…"},
+            "b": {"doc_id": "R2", "location": "第五條", "text": "…"}}],
+ "unmatched": [{"doc_id": "R3", "location": "第六條", "text": "…", "reason": "R5 同條號寫「(刪除)」，新版已刪除這條規定"}],
+ "notes": ["S1、R2 標題不同，依主題配對：配到 14 組…"]}
+```
+- `match` 只會是 `"主題"`、`"版本對齊"` 或 `"版本刪除"`。
+- 逐條對齊時，`a` 一定是舊版、`b` 一定是新版。新舊依內文的日期或學期判斷，不看代號大小。
+- 兩版文字完全相同的條文不會列出（一定一致），只在 notes 記數量。
+- `unmatched` 包含：
+  - 舊版有、新版沒有的條文：「可能已刪除」，或「新版已刪除這條規定」。
+  - 新版有、舊版沒有的條文：reason 開頭是「新版新增」。
+- 結果跟 `doc_a`、`doc_b` 傳入的順序無關。
+- 文件跑過 `rule_extraction` 的話，配對時會一起用 AI 標的主題。
+
+### 2.3 `rule_extraction(doc_id, location=None, text=None)`（會呼叫 Gemini）
+
+| 參數 | 說明 |
+|---|---|
+| `doc_id` | 已解析過的文件代號 |
+| `location` | 只拆這一段。不給就拆整份文件：每 10 段一次呼叫，結果存進資料庫，AI 回答有快取 |
+| `text` | 直接給要拆的文字（這時 `location` 必填，結果不存資料庫） |
+
+回傳：
+```json
+{"doc_id": "S1",
+ "passages": [{"location": "第四點", "topics": ["公假"], "scope": null,
+               "rules": [{"rule": {"subject": "公假核准", "target": "學生", "situation": null,
+                                   "value": "超過3日者須另陳請學務長核准", "approver": "學務長"},
+                          "quote": "公假超過3日者,除經授課教師及系主任核准外,須另陳請學務長核准"}],
+               "warnings": []}]}
+```
+（上面是格式示意，實際內容以 AI 拆出來的為準）
+
+**每個欄位的定義**（prompt 裡給 AI 的定義，程式也會照這個規則清理）：
+
+| 欄位 | 放什麼 | 不放什麼 |
+|---|---|---|
+| `subject` | 這條規定在管什麼事，10 字內的名詞（「事假核准」「停修申請期限」） | |
+| `target` | 適用的人，照原文寫（「學生」「碩士班研究生」「住宿生」） | 本段沒寫是誰 → `null` |
+| `situation` | 在什麼條件下才適用，只填原文把範圍縮小的條件（「因臨時性比賽無法事前申請者」「加退選截止後」「考試期間因病」） | 標籤（「申請期間」「申請方式」「一般情況」「選課」）、跟 subject 一樣的字 → 程式改成 `null`；期限、數字門檻 → 放 value |
+| `value` | 要求的內容：數字門檻、期限、次數、要不要證明、義務（應、須）或權利（得）、逾期後果。門檻和要求寫在一起（「超過5日者須另經院長核准」） | 只寫「適用」「適用對象」→ 不算規定，程式改放 `scope` |
+| `approver` | 誰核准、核定或受理；「向某人提出申請」也算受理 | 沒寫 → `null` |
+
+數字門檻放 value、不放 situation 的原因：同一件事在兩份文件的門檻不同，正是要抓的矛盾，例如「超過3日」和「逾5日」都要學務長核准。門檻放進 situation 的話，兩條會被當成「情境不同」，就比不到了。這也跟《後端回傳格式》範例裡 `value: "超過3日"` 的放法一致。
+
+- `scope`：只說明適用範圍、沒有實際規範的段落（例如「本注意事項適用於…」「適用對象：…」），`rules` 是空的，範圍照原文寫在 `scope`。段落同時有範圍和規定時兩個都有；其他段落是 `null`。
+- `value` 是原文用詞的**字串**，沒有另外的 `unit`；原文沒寫的欄位是 `null`。
+- `quote` 由程式確認一定在段落原文裡；AI 改寫過的引用重問一次還不對，`warnings` 會寫「需人工確認」。
+- 一段可能拆出**好幾條**規定，所以 `rules` 是 list。
+- 「(刪除)」的條文不送 AI，`rules` 是空的。
+- **原文相同的段落拆出相同的結果**：例如新舊版沒改的條文 R3、R5 第二條。原文跟資料庫裡已拆過、而且沒有警告的段落相同時，直接沿用那份結果，不再問 AI。
+
+> ⚠️ **比對兩條 rule 時，不能用字串完全相等**（`==`）。
+> `subject`、`situation`、`value`、`approver` 都是 AI 照原文寫的自由文字，同一件事在兩份文件的寫法幾乎不會一模一樣，例如「授課教師及系主任」和「系主任」、「超過3日」和「逾 5 日」。
+> 「情境相同、數值不同才算矛盾」要交給 Verification Agent（`verify_pair`，由 AI 判斷）來比，或至少先做 `norm()` 再比相似度。不要用 `ra["situation"] == rb["situation"]` 篩掉配對。
+
+### 2.4 `version_date_compare(doc_a, doc_b)`
+
+回傳格式同珮君的 `verification_agent.compare_docs()`，可以直接傳 `verify_pair(pair, docs, call_llm, cmp=結果)`：
+```json
+{"same_title": false, "newer": "S1", "higher": "R2",
+ "notes": ["兩份不是都有完整日期，改依學年度學期比較：S1 114-2、R2 114-1，S1 較新",
+           "S1、R2 標題不同，不是同一份規定；S1 日期較新不代表取代對方，只能用效力層級判斷",
+           "R2 效力層級較高（校規 > 系所）"]}
+```
+- `same_title = true` 才是同一份規定的新舊版，這時 `newer` 才能當 Outdated 的依據。
+- 標題不同時看 `higher`（效力層級）。
+- `newer`、`higher` 無法判斷時是 `null`，原因寫在 notes。
+
+### 2.5 `evidence_check(quotes, passage_ids)`
+
+| 參數 | 說明 |
+|---|---|
+| `quotes` | 理由引用的句子 |
+| `passage_ids` | 被引用的段落，例如 `["S1:第四點", "R2:第五條"]`。寫成 `"S1:第四點（二）"`（只送其中一款）也可以，會找第四點整段 |
+
+回傳：
+```json
+{"supported": false, "unsupported_quotes": ["公假超過三天者"],
+ "details": [{"quote": "公假超過三天者", "found_in": null, "is_title": false}]}
+```
+- 比對前兩邊都做 NFKC 並去掉空白（R2 的「年」「度」編碼不同也找得到）。
+- 全部引用都找得到，`supported` 才是 `true`；沒有引用也算 `false`。
+- 拿文件標題當引用算不通過，`is_title = true`。
+
+## 3. 段落的 rule 要挑哪一條（**待詩媗確認**）
+
+finding 的 `a.rule`、`b.rule` 只能放一條，但 `rule_extraction` 一段可能拆出好幾條。
+
+**耘卉的建議**：挑 `quote` 跟**對方段落**最像的那條；只有一條就直接用；`rules` 是空的就填 `null`（`verify_pair` 可以接受 `rule = null`）。
+
+## 4. 給詩媗的修改建議（**建議，等詩媗同意**）
+
+工具名稱跟 `mcp_server_stub.py` 一樣，大部分只要改欄位名稱。
+
+1. **接上真的 Server**：
+   - `run_pipeline.SERVER_CMD = [sys.executable, "-m", "kg_tools.server"]`，`StdioServerParameters` 加上 `cwd=repo 根目錄`。
+   - 完整流程走 `run_pipeline` 加 `LLMVerificationAgent`，全部透過 MCP 呼叫工具。
+   - `run_real.py` 直接 import 工具，沒有經過 MCP，建議只當實驗用。
+2. **RetrievalAgent**：
+   - 第一次呼叫 `document_parser` 要傳 `path`。網頁上傳的文件，`system2.analyze` 先把 bytes 寫成暫存檔再傳路徑；檔名開頭沒有代號就不傳 `doc_id`，由工具編 D1、D2。
+   - `match()` 改成 `mode="auto"`，把 pairs 轉成段落代號：
+     `pk.matches = [(f"{p['a']['doc_id']}:{p['a']['location']}", f"{p['b']['doc_id']}:{p['b']['location']}") for p in r["pairs"]]`
+   - 建議保留 `p["topic"]` 當 finding 的 topic。
+   - 每組最多送幾組去判斷、要不要用 `narrow` 只送其中一款，由 Agent 決定。
+3. **重找的回圈**：真工具一開始就會依主題或條號配對，所以「similarity → article」這個觸發條件不會再發生。建議改成：Verification 判「證據不足」時，換 `mode="topic"` 或把 `per_passage` 調大再找一次。
+4. **ExtractionAgent**：
+   - 每份文件呼叫一次 `rule_extraction(doc_id=…)`，再依 `location` 查。這樣比每段各呼叫一次省很多 AI 額度。
+   - 挑哪一條見第 3 節。
+5. **Verification**（`agents.py`、`verification_llm.py`）：
+   - `rel["relation"] == "old_new_version"` 改成 `rel["same_title"]`；`prevails` 改成 `higher`；`older` 改成「`same_title` 時不是 `newer` 的那份」。
+   - 拿掉 `if ra["subject"] != rb["subject"]: continue`。AI 寫的 subject 是自由文字（「公假核准」和「公假申請」），兩邊很少完全一樣；配對時已經依主題篩過了。
+   - `_judge` 裡 `(ra["audience"], ra["situation"]) != (rb["audience"], rb["situation"])`、`ra["value"] == rb["value"]` 這類字串完全相等的比較也一樣，見 2.3 的 ⚠️。建議改用 `LLMVerificationAgent`（`verify_pair`）判斷。
+6. **欄位名稱**：
+   - `audience` 改 `target`、`span` 改 `quote`，拿掉 `unit`。
+   - `rule` 直接原樣放進 finding。現在的 `f"{value}{unit}"` 在 value 沒有值時會變成字串 `"None"`。
+7. **`format1.py`**：
+   - `"term"` 現在用的是 `version`（term 沒有就拿 date），沒有學期的文件會被填進日期，違反「沒寫就填 null」。建議改用 `document["term"]`。
+   - `injection_detected` 可以直接用 `document["injection_detected"]`。
+8. **假工具**（`mcp_server_stub.py`）：如果要繼續留著做示範，建議也照本文件的格式回傳，這樣切換 SERVER_CMD 時 Agent 程式不用改。
+
+## 5. 跟 `retrieval_real.py` 的分工（**建議，等詩媗同意**）
+
+原則：**工具負責「找出所有該比的候選段落」**，結果可以重現、不用 AI；**Agent 負責「決定哪些要送去判斷、怎麼精簡內容」**。
+
+| `retrieval_real.py` | 對應的工具 | 建議 |
+|---|---|---|
+| `load_doc`（pdftotext，Windows 要另外裝 poppler；標題取第一行） | `document_parser` | 改用工具。`run_real.py` 本來也已經改用 `parse_document` |
+| `align_articles`（只看條號；R1/R2 條號錯開時對不準；舊版靠代號大小判斷） | `passage_retrieval` 逐條對齊：同條號內容相近才配，條號變了就找內容最接近的，新舊依內文判斷 | 改用工具。changed、deleted、added 分別對應 `版本對齊`、`版本刪除`／unmatched、unmatched 的「新版新增」；same 不列出 |
+| `match_topic`（字元 TF-IDF 加主題詞加分，整份只取前 k 組） | `passage_retrieval` 主題配對（主題表加 IDF 權重，每段取前幾組，跟順序無關） | 改用工具。`LEXICON` 裡工具還沒有的詞（例如重修、學年課程），耘卉併進 `kg_tools/topics.py` |
+| `narrow`（長段落只挑最相關的一款） | 沒有 | **留在 Agent**：只送相關的那一款給 Verification，就是 Context Management。evidence_check 認得「第四點（二）」這種位置 |
+| `candidates` 的分數門檻、`MAX_FINDINGS` | `score`、`per_passage` | **留在 Agent**。工具的 `score` 跟 TF-IDF 分數的尺度不同，門檻要重新調 |

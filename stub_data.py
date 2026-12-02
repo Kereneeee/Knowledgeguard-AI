@@ -33,17 +33,23 @@ DOCS = {
                          "text": "第四條 宿舍門禁時間為晚上23點。"}]},
 }
 
-# 假的 Rule Extraction 結果（真工具會從內文抽；span 必須是原文裡一模一樣的片段）
+# 假的 Rule Extraction 結果，欄位照 INTERFACE.md：rule 5 個欄位（value 是原文用詞的字串，沒寫的是 None）＋quote
+# （真工具會從內文抽；quote 必須是原文裡一模一樣的片段）
+def _r(subject, target, situation, value, approver, quote):
+    return {"rule": {"subject": subject, "target": target, "situation": situation, "value": value, "approver": approver},
+            "quote": quote}
+
+
 RULES = {
-    "S1:第二條": dict(subject="請假核准", audience="學生", situation="一般請假", value=3, unit="日", approver="系主任", span="請假三日以上，須經系主任核准"),
-    "R2:第五條": dict(subject="請假核准", audience="學生", situation="一般請假", value=5, unit="日", approver="院長", span="請假五日以上者，須經院長核准"),
-    "R1:第五條": dict(subject="請假核准", audience="學生", situation="一般請假", value=3, unit="日", approver="院長", span="請假三日以上者，須經院長核准"),
-    "R2:第三條": dict(subject="請假證明", audience="學生", situation="事假", value="需檢附", unit="", approver="", span="事假應檢附相關證明文件"),
-    "R1:第三條": dict(subject="請假證明", audience="學生", situation="事假", value="需檢附", unit="", approver="", span="事假應檢附相關證明文件"),
-    "S4:第十六段": dict(subject="最低修習學分", audience="學士班一至三年級", situation="一般", value=12, unit="學分", approver="", span="每學期至少修習12學分"),
-    "R5:第十五條": dict(subject="最低修習學分", audience="學士班", situation="停修後", value=9, unit="學分", approver="", span="修習學分總數不得少於9學分"),
-    "S6:第一條": dict(subject="宿舍門禁", audience="住宿生", situation="一般", value=22, unit="點", approver="", span="宿舍門禁時間為晚上22點"),
-    "R7:第四條": dict(subject="宿舍門禁", audience="住宿生", situation="一般", value=23, unit="點", approver="", span="宿舍門禁時間為晚上23點"),
+    "S1:第二條": _r("請假核准", "學生", "一般請假", "三日以上", "系主任", "請假三日以上，須經系主任核准"),
+    "R2:第五條": _r("請假核准", "學生", "一般請假", "五日以上", "院長", "請假五日以上者，須經院長核准"),
+    "R1:第五條": _r("請假核准", "學生", "一般請假", "三日以上", "院長", "請假三日以上者，須經院長核准"),
+    "R2:第三條": _r("請假證明", "學生", "事假", "應檢附相關證明文件", None, "事假應檢附相關證明文件"),
+    "R1:第三條": _r("請假證明", "學生", "事假", "應檢附相關證明文件", None, "事假應檢附相關證明文件"),
+    "S4:第十六段": _r("最低修習學分", "學士班一至三年級", "一般", "12學分", None, "每學期至少修習12學分"),
+    "R5:第十五條": _r("最低修習學分", "學士班", "停修後", "9學分", None, "修習學分總數不得少於9學分"),
+    "S6:第一條": _r("宿舍門禁", "住宿生", "一般", "晚上22點", None, "宿舍門禁時間為晚上22點"),
+    "R7:第四條": _r("宿舍門禁", "住宿生", "一般", "晚上23點", None, "宿舍門禁時間為晚上23點"),
 }
 
 # 每組文件的標準答案（假的；真的由答案表 xlsx 提供）
