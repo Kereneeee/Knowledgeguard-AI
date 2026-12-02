@@ -18,6 +18,8 @@ KnowledgeGuard AI — Passage Retrieval（MCP 工具 2／5，耘卉）
    "unmatched": [{"doc_id", "location", "text", "reason"}],
    "notes": [說明]}
   不支援只看字面相似的配法（similarity）：那正是期中 System 1 漏比關鍵段落的原因
+  沒有任何主題的段落（例如「申請期間:…於學期考試開始一個月前截止」）沿用文件標題（公告的主旨）裡的主題，
+  因為公告的每一點都在講主旨那件事；只有聯絡方式、施行日期這類段落，或已刪除的條文，不沿用
   match："主題"（依主題配到）、"版本對齊"（新舊版同一條）、"版本刪除"（新版該條寫刪除）
 """
 import math
@@ -44,12 +46,19 @@ def similarity(a: str, b: str) -> float:
     return 2 * len(x & y) / (len(x) + len(y)) if x and y else 0.0
 
 
-def passage_topics(passage: dict, ai_topics=None) -> list:
-    """關鍵詞規則的主題 ∪ Rule Extraction（AI）選的主題"""
+def title_topics(parsed: dict) -> list:
+    """文件標題（公告類是主旨）裡的主題，給沒有主題的段落沿用"""
+    return [t for t in keyword_topics(parsed["document"].get("title") or "") if t not in NON_PAIRING]
+
+
+def passage_topics(passage: dict, ai_topics=None, inherited=None) -> list:
+    """關鍵詞規則的主題 ∪ Rule Extraction（AI）選的主題；兩個都沒有 → 沿用標題的主題（inherited）"""
     topics = keyword_topics(passage["text"])
     for t in ai_topics or []:
         if t not in topics:
             topics.append(t)
+    if not topics and inherited and not DELETED.match(norm(passage["text"])):
+        topics = list(inherited)
     return topics
 
 
@@ -57,13 +66,14 @@ def _side(doc_id, p):
     return {"doc_id": doc_id, "location": p["location"], "text": p["text"]}
 
 
-def topic_pairs(doc_a, pas_a, doc_b, pas_b, topic=None, ai_a=None, ai_b=None, per_passage=TOP_PER_PASSAGE, anchor="a") -> tuple:
+def topic_pairs(doc_a, pas_a, doc_b, pas_b, topic=None, ai_a=None, ai_b=None, per_passage=TOP_PER_PASSAGE, anchor="a",
+                title_a=None, title_b=None) -> tuple:
     """依主題配對。分數＝共同主題的權重 ÷ 兩段所有主題的權重；越少段落有的主題權重越高（「住民大會」比「請假程序」重要）。
     anchor（被檢查的那份，"a" 或 "b"）的每一段只留分數最高的幾組；另一份的段落如果最好的那組分數夠高也補留，
     避免漏配也避免送出太多組。回傳 (pairs, 刪掉的組數)"""
     ai_a, ai_b = ai_a or {}, ai_b or {}
-    tagged_a = [(p, passage_topics(p, ai_a.get(p["location"]))) for p in pas_a]
-    tagged_b = [(p, passage_topics(p, ai_b.get(p["location"]))) for p in pas_b]
+    tagged_a = [(p, passage_topics(p, ai_a.get(p["location"]), title_a)) for p in pas_a]
+    tagged_b = [(p, passage_topics(p, ai_b.get(p["location"]), title_b)) for p in pas_b]
     n = len(tagged_a) + len(tagged_b)
     df = {}
     for _, ts in tagged_a + tagged_b:
@@ -100,7 +110,7 @@ def topic_pairs(doc_a, pas_a, doc_b, pas_b, topic=None, ai_a=None, ai_b=None, pe
     return pairs, len(cands) - len(pairs)
 
 
-def version_pairs(doc_a, pas_a, doc_b, pas_b, topic=None) -> tuple:
+def version_pairs(doc_a, pas_a, doc_b, pas_b, topic=None, title_a=None, title_b=None) -> tuple:
     """同一份規定的新舊版逐條對齊。回傳 (pairs, unmatched, notes)"""
     pairs, unmatched, identical = [], [], 0
     by_loc_b = {p["location"]: p for p in pas_b}
@@ -120,7 +130,7 @@ def version_pairs(doc_a, pas_a, doc_b, pas_b, topic=None) -> tuple:
             best = max(cands, key=lambda x: x[0], default=(0, None))
             if best[0] >= VERSION_MIN_SIM:
                 match, pb = "版本對齊", best[1]
-        topics = keyword_topics(pa["text"])
+        topics = passage_topics(pa, inherited=title_a)
         if topic and topic not in topics:
             continue
         if pb is None:
@@ -138,7 +148,7 @@ def version_pairs(doc_a, pas_a, doc_b, pas_b, topic=None) -> tuple:
             unmatched.append({"doc_id": doc_a, "location": pa["location"], "text": pa["text"],
                               "reason": f"{doc_b} 同條號寫「{pb['text']}」，新版已刪除這條規定"})
     added = [q for q in pas_b if q["location"] not in used_b and not DELETED.match(norm(q["text"]))
-             and not (topic and topic not in keyword_topics(q["text"]))]
+             and not (topic and topic not in passage_topics(q, inherited=title_b))]
     unmatched += [{"doc_id": doc_b, "location": q["location"], "text": q["text"],
                    "reason": f"新版新增：舊版 {doc_a} 沒有對應的條文"} for q in added]
     notes = [f"兩版文字完全相同的條文 {identical} 條，不送判斷"]
@@ -171,7 +181,8 @@ def retrieve(parsed_a: dict, parsed_b: dict, topic: str = None, ai_topics_a=None
         # 舊版放左邊、新版放右邊，舊版有、新版沒有的條文＝已刪除
         old, new = (parsed_b, parsed_a) if cmp["newer"] == a else (parsed_a, parsed_b)
         o, w = old["document"]["doc_id"], new["document"]["doc_id"]
-        pairs, unmatched, notes = version_pairs(o, old["passages"], w, new["passages"], topic)
+        pairs, unmatched, notes = version_pairs(o, old["passages"], w, new["passages"], topic,
+                                                title_topics(old), title_topics(new))
         if cmp["same_title"]:
             head = f"{a}、{b} 標題相同，視為同一份規定的不同版本，逐條對齊"
         else:
@@ -179,11 +190,18 @@ def retrieve(parsed_a: dict, parsed_b: dict, topic: str = None, ai_topics_a=None
         head += f"（{w} 較新）" if cmp["newer"] else "（無法判斷哪份較新，舊版／新版的方向只是暫定，刪除與新增需人工確認）"
         return {"pairs": pairs, "unmatched": unmatched, "notes": [head] + notes}
     anchor = _anchor(parsed_a, parsed_b)
+    ta, tb = title_topics(parsed_a), title_topics(parsed_b)
     pairs, dropped = topic_pairs(a, parsed_a["passages"], b, parsed_b["passages"], topic, ai_topics_a, ai_topics_b,
-                                 per_passage, anchor)
+                                 per_passage, anchor, ta, tb)
     note = f"{a}、{b} " + ("標題相同，依指定的 mode=topic 改用主題配對" if cmp["same_title"] else "標題不同，依主題配對") + (f"（只看主題「{topic}」）" if topic else "")
     note += f"：配到 {len(pairs)} 組"
     if dropped:
         checked = a if anchor == "a" else b
         note += f"，另有 {dropped} 組主題重疊較少的沒有列入（{checked} 每段最多 {per_passage} 組）"
-    return {"pairs": pairs, "unmatched": [], "notes": [note]}
+    notes = [note]
+    for d, parsed, inh, ai in ((a, parsed_a, ta, ai_topics_a or {}), (b, parsed_b, tb, ai_topics_b or {})):
+        used = [p["location"] for p in parsed["passages"]
+                if inh and not passage_topics(p, ai.get(p["location"])) and passage_topics(p, inherited=inh)]
+        if used:
+            notes.append(f"{d} 的 {'、'.join(used)} 沒有主題詞，沿用標題的主題「{'、'.join(inh)}」")
+    return {"pairs": pairs, "unmatched": [], "notes": notes}

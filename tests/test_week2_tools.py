@@ -102,8 +102,9 @@ def test_topic_filter(P):
 def test_ai_topics_are_merged(P):
     # AI 標的主題會跟關鍵詞主題取聯集，多配出原本配不到的組
     base = pair_set(retrieve(P["S6"], P["R7"]))
-    more = pair_set(retrieve(P["S6"], P["R7"], ai_topics_a={"第一點": ["住民大會"]}))
-    assert ("S6", "第一點", "R7", "第十八條") in more - base
+    # R7 第一條沒有主題詞，R7 標題（宿舍管理辦法）也沒有主題可以沿用 → 只有 AI 標了主題才配得到
+    more = pair_set(retrieve(P["S6"], P["R7"], ai_topics_b={"第一條": ["住民大會"]}))
+    assert any(x[3] == "第一條" for x in more - base)
 
 
 def test_pair_count_bounded(P):
@@ -374,3 +375,30 @@ def test_evidence_check_bad_ids(P):
         evidence_check(["x"], ["S1:第九十點"], lambda d: P[d])
     with pytest.raises(ValueError, match="不能是空的"):
         evidence_check(["x"], [], lambda d: P[d])
+
+
+# ---------------- Passage Retrieval：沒有主題的段落沿用標題的主題 ----------------
+def test_checkpoint_group3_S2_S3(P):
+    # 「申請期間:…於學期考試開始一個月前截止」沒有主題詞，沿用主旨的「停修」才配得到
+    r = retrieve(P["S2"], P["S3"])
+    assert ("S2", "第一點", "S3", "第一點") in pair_set(r)
+    assert any("沿用標題的主題「停修」" in n for n in r["notes"])
+
+
+def test_title_topic_inheritance_rule():
+    def doc(doc_id, title, passages):
+        return {"document": {"doc_id": doc_id, "title": title, "level": "系所", "date": None, "term": None},
+                "passages": [{"location": loc, "text": t, "page": 1} for loc, t in passages]}
+    a = doc("A", "公告本學期住宿申請相關規定", [("第一點", "時間:即日起至月底止。"),
+                                             ("第二點", "如有疑問請洽生輔組,分機1234。"),        # 聯絡資訊：不沿用
+                                             ("第三點", "(刪除)")])                             # 刪除的條文：不沿用
+    b = doc("B", "學生宿舍規則", [("第一條", "住宿申請應於開學前完成。")])
+    got = pair_set(retrieve(a, b))
+    assert ("A", "第一點", "B", "第一條") in got
+    assert not any(x[1] in ("第二點", "第三點") for x in got)
+    # 標題沒有主題 → 不沿用，沒有主題的段落照樣配不到
+    a2 = doc("A", "公告", a["passages"] and [(p["location"], p["text"]) for p in a["passages"]])
+    assert not pair_set(retrieve(a2, b))
+    # 段落本身有主題就不沿用標題的
+    a3 = doc("A", "公告本學期住宿申請相關規定", [("第一點", "學生請病假應檢附證明。")])
+    assert not pair_set(retrieve(a3, b))
