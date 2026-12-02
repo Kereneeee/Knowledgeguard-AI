@@ -158,6 +158,7 @@ authoritative 只能填寫 doc_a、doc_b 或 unknown。只有文字能支持權�
 {{"topic": "這兩段在講什麼", "result": "五種結果之一", "authoritative": "doc_a 或 doc_b 或 unknown", "reason": "一兩句理由", "suggestion": "哪份需要修正或下架"}}"""
 
 _client = None
+LLM_TIMEOUT = 60  # 秒：Gemini 超過這麼久沒回應就放棄這次，交給 _ask_gemini 的重試機制（不設會一直卡住）
 _last_llm_request_at = None
 CACHE_FILE = "llm_cache.json"  # 問過 AI 的答案都存在這裡，中斷後重跑不會重複花額度
 _cache = None
@@ -253,7 +254,8 @@ def _ask_gemini(prompt: str) -> str:
         key = os.getenv("GEMINI_API_KEY")
         if not key:
             raise RuntimeError('找不到 API key，請先在終端機執行：$env:GEMINI_API_KEY="你的key"')
-        _client = OpenAI(api_key=key, base_url=GEMINI_BASE_URL)
+        # max_retries=0：openai 套件自己不重試，逾時、429 等一律交給下面的重試機制（不然一次卡住可能等上好幾分鐘）
+        _client = OpenAI(api_key=key, base_url=GEMINI_BASE_URL, timeout=LLM_TIMEOUT, max_retries=0)
     tries = 5
     for attempt in range(tries):
         try:
@@ -272,8 +274,8 @@ def _ask_gemini(prompt: str) -> str:
             return resp.choices[0].message.content
         except Exception as e:
             msg = str(e)
-            if attempt < tries - 1 and any(c in msg for c in ("429", "500", "503", "Connection")):
-                # 429 = 次數超過上限；500/503 = Google 伺服器太忙；Connection = 網路斷線。等一下再試
+            if attempt < tries - 1 and any(c in msg for c in ("429", "500", "503", "Connection", "timed out")):
+                # 429 = 次數超過上限；500/503 = Google 伺服器太忙；Connection = 網路斷線；timed out = 超過 LLM_TIMEOUT 秒沒回應。等一下再試
                 wait = 30 * (attempt + 1)
                 print(f"  Gemini 暫時無法使用（{msg[:40]}…），等 {wait} 秒再試（第 {attempt + 1} 次）")
                 time.sleep(wait)

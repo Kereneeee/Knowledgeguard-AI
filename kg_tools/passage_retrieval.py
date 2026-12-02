@@ -13,8 +13,12 @@ KnowledgeGuard AI — Passage Retrieval（MCP 工具 2／5，耘卉）
      這裡用文字相似度是因為新舊版本來就是同一份條文改寫，跟「不同規定之間不能靠字面相似」不衝突
      兩版文字完全相同的條文不送去判斷（一定一致，省 AI 額度），只在 notes 記數量
 
+同一份文件裡的例外條款（例如「本章規定為第二章第二點之特別規定,應優先適用」）：
+  配對用到的段落如果跟例外條款有關，那一邊會帶上 context（相關段落的原文），規則見 context_links.py（第 4 組 Context loss）；
+  例外條款本身沒有主題詞時，沿用它連到的段落的主題，自己也會參與配對
+
 回傳：
-  {"pairs": [{"topic", "match", "score", "a": {doc_id, location, text}, "b": {...}}],
+  {"pairs": [{"topic", "match", "score", "a": {doc_id, location, text, context: [{location, text}]}, "b": {...}}],
    "unmatched": [{"doc_id", "location", "text", "reason"}],
    "notes": [說明]}
   不支援只看字面相似的配法（similarity）：那正是期中 System 1 漏比關鍵段落的原因
@@ -25,6 +29,7 @@ KnowledgeGuard AI — Passage Retrieval（MCP 工具 2／5，耘卉）
 import math
 import re
 
+from kg_tools.context_links import clause_topics, context_map, find_links
 from kg_tools.topics import NON_PAIRING, keyword_topics
 from verification_agent import LEVEL_RANK, compare_docs, norm
 
@@ -51,12 +56,15 @@ def title_topics(parsed: dict) -> list:
     return [t for t in keyword_topics(parsed["document"].get("title") or "") if t not in NON_PAIRING]
 
 
-def passage_topics(passage: dict, ai_topics=None, inherited=None) -> list:
-    """關鍵詞規則的主題 ∪ Rule Extraction（AI）選的主題；兩個都沒有 → 沿用標題的主題（inherited）"""
+def passage_topics(passage: dict, ai_topics=None, inherited=None, linked=None) -> list:
+    """關鍵詞規則的主題 ∪ Rule Extraction（AI）選的主題；兩個都沒有 →
+    例外條款沿用它連到的段落的主題（linked），其他段落沿用標題的主題（inherited）"""
     topics = keyword_topics(passage["text"])
     for t in ai_topics or []:
         if t not in topics:
             topics.append(t)
+    if not topics and linked:
+        topics = list(linked)
     if not topics and inherited and not DELETED.match(norm(passage["text"])):
         topics = list(inherited)
     return topics
@@ -67,13 +75,13 @@ def _side(doc_id, p):
 
 
 def topic_pairs(doc_a, pas_a, doc_b, pas_b, topic=None, ai_a=None, ai_b=None, per_passage=TOP_PER_PASSAGE, anchor="a",
-                title_a=None, title_b=None) -> tuple:
+                title_a=None, title_b=None, linked_a=None, linked_b=None) -> tuple:
     """依主題配對。分數＝共同主題的權重 ÷ 兩段所有主題的權重；越少段落有的主題權重越高（「住民大會」比「請假程序」重要）。
     anchor（被檢查的那份，"a" 或 "b"）的每一段只留分數最高的幾組；另一份的段落如果最好的那組分數夠高也補留，
     避免漏配也避免送出太多組。回傳 (pairs, 刪掉的組數)"""
-    ai_a, ai_b = ai_a or {}, ai_b or {}
-    tagged_a = [(p, passage_topics(p, ai_a.get(p["location"]), title_a)) for p in pas_a]
-    tagged_b = [(p, passage_topics(p, ai_b.get(p["location"]), title_b)) for p in pas_b]
+    ai_a, ai_b, linked_a, linked_b = ai_a or {}, ai_b or {}, linked_a or {}, linked_b or {}
+    tagged_a = [(p, passage_topics(p, ai_a.get(p["location"]), title_a, linked_a.get(p["location"]))) for p in pas_a]
+    tagged_b = [(p, passage_topics(p, ai_b.get(p["location"]), title_b, linked_b.get(p["location"]))) for p in pas_b]
     n = len(tagged_a) + len(tagged_b)
     df = {}
     for _, ts in tagged_a + tagged_b:
@@ -157,6 +165,25 @@ def version_pairs(doc_a, pas_a, doc_b, pas_b, topic=None, title_a=None, title_b=
     return pairs, unmatched, notes
 
 
+def _add_context(result: dict, parsed_a: dict, parsed_b: dict) -> dict:
+    """每組配對的兩邊都加上 context（沒有相關的例外條款就是空的 list），並在 notes 說明找到哪些例外條款"""
+    maps = {d["document"]["doc_id"]: (d, context_map(d)) for d in (parsed_a, parsed_b)}
+    for pair in result["pairs"]:
+        for side in ("a", "b"):
+            cmap = maps[pair[side]["doc_id"]][1]
+            pair[side]["context"] = cmap.get(pair[side]["location"], [])
+    for doc_id, (parsed, _) in maps.items():
+        for link in find_links(parsed):
+            related = link["same_chapter"] + link["targets"]
+            result["notes"].append(f"{doc_id} 的 {link['clause']} 是例外條款（{'、'.join(related)}），"
+                                   f"用到這些段落的配對會帶上 context")
+    return result
+
+
+def parsed_by_loc(parsed: dict, location: str) -> dict:
+    return next(p for p in parsed["passages"] if p["location"] == location)
+
+
 def _anchor(parsed_a, parsed_b) -> str:
     """被檢查的那份：效力層級較低的（公告要符合校規）；同層級或不明時，段落較少的那份"""
     ra = LEVEL_RANK.get(parsed_a["document"].get("level"))
@@ -188,20 +215,26 @@ def retrieve(parsed_a: dict, parsed_b: dict, topic: str = None, ai_topics_a=None
         else:
             head = f"{a}、{b} 標題不同，依指定的 mode=article 逐條對齊（不同規定之間的「刪除／新增」不代表版本更新，需人工確認）"
         head += f"（{w} 較新）" if cmp["newer"] else "（無法判斷哪份較新，舊版／新版的方向只是暫定，刪除與新增需人工確認）"
-        return {"pairs": pairs, "unmatched": unmatched, "notes": [head] + notes}
+        return _add_context({"pairs": pairs, "unmatched": unmatched, "notes": [head] + notes}, parsed_a, parsed_b)
     anchor = _anchor(parsed_a, parsed_b)
     ta, tb = title_topics(parsed_a), title_topics(parsed_b)
+    ai_a, ai_b = ai_topics_a or {}, ai_topics_b or {}
+    la = clause_topics(parsed_a, lambda p: [t for t in passage_topics(p, ai_a.get(p["location"])) if t not in NON_PAIRING])
+    lb = clause_topics(parsed_b, lambda p: [t for t in passage_topics(p, ai_b.get(p["location"])) if t not in NON_PAIRING])
     pairs, dropped = topic_pairs(a, parsed_a["passages"], b, parsed_b["passages"], topic, ai_topics_a, ai_topics_b,
-                                 per_passage, anchor, ta, tb)
+                                 per_passage, anchor, ta, tb, la, lb)
     note = f"{a}、{b} " + ("標題相同，依指定的 mode=topic 改用主題配對" if cmp["same_title"] else "標題不同，依主題配對") + (f"（只看主題「{topic}」）" if topic else "")
     note += f"：配到 {len(pairs)} 組"
     if dropped:
         checked = a if anchor == "a" else b
         note += f"，另有 {dropped} 組主題重疊較少的沒有列入（{checked} 每段最多 {per_passage} 組）"
     notes = [note]
-    for d, parsed, inh, ai in ((a, parsed_a, ta, ai_topics_a or {}), (b, parsed_b, tb, ai_topics_b or {})):
-        used = [p["location"] for p in parsed["passages"]
-                if inh and not passage_topics(p, ai.get(p["location"])) and passage_topics(p, inherited=inh)]
+    for d, parsed, inh, ai, linked in ((a, parsed_a, ta, ai_a, la), (b, parsed_b, tb, ai_b, lb)):
+        used = [p["location"] for p in parsed["passages"] if inh and p["location"] not in linked
+                and not passage_topics(p, ai.get(p["location"])) and passage_topics(p, inherited=inh)]
         if used:
             notes.append(f"{d} 的 {'、'.join(used)} 沒有主題詞，沿用標題的主題「{'、'.join(inh)}」")
-    return {"pairs": pairs, "unmatched": [], "notes": notes}
+        for loc, ts in linked.items():
+            if ts and not passage_topics(parsed_by_loc(parsed, loc), ai.get(loc)):
+                notes.append(f"{d} 的 {loc} 是例外條款，沿用相關段落的主題「{'、'.join(ts)}」參與配對")
+    return _add_context({"pairs": pairs, "unmatched": [], "notes": notes}, parsed_a, parsed_b)

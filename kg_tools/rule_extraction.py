@@ -12,14 +12,17 @@ KnowledgeGuard AI — Rule Extraction（MCP 工具 3／5，耘卉）
    "warnings": [需要人工確認的事]}
 
 AI 呼叫用 kg_core.call_llm（Gemini＋llm_cache.json 快取），API key 只從環境變數 GEMINI_API_KEY 讀。
-同一份文件的段落分批一起問（每批最多 BATCH 段），省免費額度。
+同一份文件的段落分批一起問（每批最多 BATCH 段），省免費額度；每問一批就在 stderr 印一行進度（不能印到 stdout：那是 MCP 的通訊管道）。
 
 讓結果一致的程式規則（AI 每次回答會有一點差異，比對時又需要同一件事放在同一個欄位）：
   1. 原文相同的段落（例如新舊版沒改的條文 R3/R5 第二條）直接沿用之前拆好的結果，不再問 AI（known 參數）
   2. situation 只寫了標籤（「申請期間」「一般情況」「選課」）或跟 subject 一樣 → 改成 null（標籤不是條件）
   3. value 只寫「適用」「適用對象」的規定 → 不算規定，改放進 scope
+     （「應優先適用」「不適用第X條」不在此限：那是適用順序，算規定）
+  4. 段落有「特別規定／優先適用／不適用第X條」卻沒拆出 subject「適用順序」的規定 → 重問一次，還是沒有就加警告
 """
 import re
+import sys
 
 from kg_tools.topics import TOPICS
 from verification_agent import norm, parse_json
@@ -31,6 +34,8 @@ DELETED = re.compile(r"^[(（]?\s*刪除\s*[)）]?[。.]?$")
 LABEL_SITUATION = re.compile(r"^(一般|通常|通則|無|其他|平時|正常)(情況|情形|狀況)?$"
                              r"|^(申請|辦理|請假|選課|停修|退選|加選|住宿)?(期間|期限|時間|方式|程序|流程|手續|資格|規定|說明)$")
 # 只寫「停修」「選課」這種活動名稱不清掉：有時候是真的條件（例如「停修」→ 已繳學分費不退），交給 prompt 規範
+# 適用順序的寫法：這種段落一定要拆出 subject「適用順序」的規定（不能只放 scope）
+PRIORITY = re.compile(r"特別規定|優先適用|不適用(第|本(條|點|章))")
 SCOPE_VALUE = re.compile(r"^(適用|適用於?本.{0,10}|適用對象|適用範圍|為適用對象)[。.]?$")
 
 PROMPT = """你是 KnowledgeGuard 的 Rule Extraction。下面是一份學校規定文件裡的幾個段落，請把每個段落裡的規定拆成欄位，只輸出 JSON。
@@ -60,6 +65,10 @@ PROMPT = """你是 KnowledgeGuard 的 Rule Extraction。下面是一份學校規
 段落裡同時有適用範圍和規定 → 兩個都要寫。其他段落 scope 填 null。
 沒有規定的段落（例如聯絡方式、施行日期、條文已刪除）rules 給空清單、scope 填 null。
 
+【適用順序、特別規定：是規定，不是 scope】
+段落說的是「哪一條優先」「哪一條不適用」「某條是另一條的特別規定」「依某條辦理的例外」（例如「第三條規定於交換學生不適用」「本章為第二條之特別規定,應優先適用」），
+這會改變其他條文怎麼適用，算規定：subject 寫「適用順序」，target 和 situation 照原文寫（沒寫填 null），value 照原文寫出誰優先、誰不適用，scope 填 null。
+
 【一致性】
 同樣的句子一定拆成同樣的欄位，不管它出現在哪一份文件、前後是什麼段落。
 
@@ -72,14 +81,20 @@ PROMPT = """你是 KnowledgeGuard 的 Rule Extraction。下面是一份學校規
 <<<
 申請期間:每學期開學後兩週內提出,逾期不予受理。學生請事假應檢附證明,事假超過5日者,須另經院長核准。
 >>>
+[3] 位置：第八條
+<<<
+交換學生之請假,不適用第五條規定,依交換學生辦法辦理。
+>>>
 輸出：
 {{"passages": [
  {{"index": 1, "topics": [], "scope": "本辦法適用於本校學士班學生", "rules": []}},
  {{"index": 2, "topics": ["事假"], "scope": null, "rules": [
   {{"subject": "申請期限", "target": null, "situation": null, "value": "每學期開學後兩週內提出,逾期不予受理", "approver": null, "quote": "每學期開學後兩週內提出,逾期不予受理"}},
   {{"subject": "事假證明", "target": "學生", "situation": null, "value": "應檢附證明", "approver": null, "quote": "學生請事假應檢附證明"}},
-  {{"subject": "事假核准", "target": null, "situation": null, "value": "超過5日者須另經院長核准", "approver": "院長", "quote": "事假超過5日者,須另經院長核准"}}]}}]}}
-（第 2 段的「申請期間」是標籤，不是條件，所以 situation 是 null）
+  {{"subject": "事假核准", "target": null, "situation": null, "value": "超過5日者須另經院長核准", "approver": "院長", "quote": "事假超過5日者,須另經院長核准"}}]}},
+ {{"index": 3, "topics": [], "scope": null, "rules": [
+  {{"subject": "適用順序", "target": "交換學生", "situation": null, "value": "不適用第五條規定,依交換學生辦法辦理", "approver": null, "quote": "交換學生之請假,不適用第五條規定"}}]}}]}}
+（第 2 段的「申請期間」是標籤，不是條件，所以 situation 是 null；第 3 段是適用順序，算規定，不是 scope）
 
 【topics】
 從這個清單選出每個段落涉及的主題（可以多選，清單以外的不要寫）：
@@ -149,6 +164,10 @@ def _check(answer, batch: list) -> tuple:
                 problems.append(f"[{item['index']}] {p['location']} 的 quote「{quote}」在原文找不到，要一字不改地複製")
                 warnings.append(f"規定「{rule.get('subject')}」的引用「{quote}」在原文找不到，需人工確認")
             rules.append({"rule": rule, "quote": quote})
+        if PRIORITY.search(norm(p["text"])) and not any(r["rule"]["subject"] == "適用順序" for r in rules):
+            problems.append(f"[{item['index']}] {p['location']} 有「特別規定／優先適用／不適用」，是適用順序的規定，"
+                            f"要拆成 subject「適用順序」的規定，不能只放 scope")
+            warnings.append("段落寫了適用順序（特別規定、優先適用或不適用），但沒有拆成「適用順序」規定，需人工確認")
         out[item["index"]] = {"topics": topics, "scope": scope, "rules": rules, "warnings": warnings}
     missing = [i for i in range(1, len(batch) + 1) if i not in out]
     if missing:
@@ -174,8 +193,14 @@ def extract_rules(doc_id: str, passages: list, title: str = None, call_llm=None,
             asked.add(key)
             todo.append(p)
 
+    n_batches = (len(todo) + BATCH - 1) // BATCH
+    reused = len(passages) - len(todo)
     for start in range(0, len(todo), BATCH):
         batch = todo[start:start + BATCH]
+        # 進度一律印到 stderr：stdout 是 MCP 的通訊管道，印到 stdout 會弄壞 Server 的回應
+        print(f"[rule_extraction] {doc_id} 第 {start // BATCH + 1}/{n_batches} 批（{len(batch)} 段：{batch[0]['location']}～{batch[-1]['location']}）"
+              + (f"，另有 {reused} 段沿用或已刪除，不用問 AI" if start == 0 and reused else ""),
+              file=sys.stderr, flush=True)
         body = "\n\n".join(f"[{i}] 位置：{p['location']}\n<<<\n{p['text']}\n>>>" for i, p in enumerate(batch, 1))
         prompt = PROMPT.format(topics="、".join(TOPICS), title=title or "（不明）", passages=body)
         raw = call_llm(prompt)
