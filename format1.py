@@ -4,33 +4,34 @@ import json, os
 from agents import LABELS_ZH
 
 PRIORITY = ["Outdated", "Contradiction", "Ambiguous", "Insufficient", "Consistent"]  # 整組結論取最嚴重的
-LEVELS = {"校規", "處室", "系所", "系學會"}
+DOC_FIELDS = ("doc_id", "file", "title", "issuer", "level", "date", "term", "date_text")
 
 
-def _doc_id(pk, file):
-    return pk.doc_a if pk.docs[pk.doc_a]["file"] == file else pk.doc_b
+def documents(pk):
+    """documents 欄位直接用 document_parser 的結果（內文沒寫的欄位就是 null，不拿日期補學期）。"""
+    return [{**{k: pk.docs[d].get(k) for k in DOC_FIELDS},
+             "injection_detected": bool(pk.docs[d].get("injection_detected")) or any(f["doc"] == d for f in pk.flags)}
+            for d in (pk.doc_a, pk.doc_b) if d in pk.docs]
+
+
+def _trace(trace):
+    return [{"step": i + 1, "agent": t["agent"], "tool": t["tool"],
+             "summary": json.dumps(t["args"], ensure_ascii=False)[:80]} for i, t in enumerate(trace)]
 
 
 def to_format1(pk, report, trace, case_id=None, status="ok", error=None):
-    """pk=這組文件的 Packet；report=Integration 後屬於這組的 findings；trace=工具呼叫紀錄。"""
-    docs = [{"doc_id": d, "file": pk.docs[d]["file"], "title": pk.docs[d].get("title", pk.docs[d]["file"]),
-             "issuer": pk.docs[d].get("issuer"), "level": pk.docs[d].get("level"),
-             "date": pk.docs[d].get("date"), "term": pk.docs[d].get("version"),
-             "date_text": pk.docs[d].get("date_text"),
-             "injection_detected": any(f["doc"] == d for f in pk.flags)} for d in (pk.doc_a, pk.doc_b)]
+    """規則版 Verification 的結果。pk=這組文件的 Packet；report=Integration 後屬於這組的 findings；trace=工具呼叫紀錄。"""
     findings = []
     for f in report:
         if not f["sources"]:
             continue
         sa, sb = f["sources"]
-        ra, rb = pk.rules.get(sa["passage"], {}), pk.rules.get(sb["passage"], {})
-        mk = lambda s, r: {"doc_id": _doc_id(pk, s["file"]), "location": s["passage"], "text": s["text"],
-                           "rule": {"subject": r.get("subject"), "target": r.get("audience"),
-                                    "situation": r.get("situation"),
-                                    "value": f"{r.get('value')}{r.get('unit') or ''}", "approver": r.get("approver") or None}}
-        auth = _doc_id(pk, f["prevails"]) if f.get("prevails") else None
-        findings.append({"topic": f["subject"], "result": f["label"], "authoritative": auth,
-                         "authority_basis": ("版本新舊" if f["label"]=="Outdated" else "效力層級") if auth else None, "a": mk(sa, ra), "b": mk(sb, rb), "reason": f["reason"],
+        mk = lambda s: {"doc_id": s["doc_id"], "location": s["location"], "text": s["text"],
+                        "rule": pk.rules.get(s["passage"])}            # rule 原樣放進來；沒拆出來就是 null
+        auth = f.get("prevails")
+        findings.append({"topic": f["topic"], "result": f["label"], "authoritative": auth,
+                         "authority_basis": ("版本新舊" if f["label"] == "Outdated" else "效力層級") if auth else None,
+                         "a": mk(sa), "b": mk(sb), "reason": f["reason"],
                          "evidence_quotes": f["quotes"], "suggestion": "",
                          "checks": {"evidence_cited": bool(f["quotes"]) and f["label"] != "Insufficient",
                                     "label_matches_reason": True,
@@ -42,10 +43,17 @@ def to_format1(pk, report, trace, case_id=None, status="ok", error=None):
           "authoritative": best["authoritative"] if best else None,
           "authority_basis": best["authority_basis"] if best else None,
           "warnings": sorted({w for x in findings for w in x["warnings"]})}
-    tr = [{"step": i + 1, "agent": t["agent"], "tool": t["tool"],
-           "summary": json.dumps(t["args"], ensure_ascii=False)[:80]} for i, t in enumerate(trace)]
     return {"case_id": case_id, "system": "system2", "status": status, "error": error,
-            "documents": docs, "final_verdict": fv, "findings": findings, "trace": tr}
+            "documents": documents(pk), "final_verdict": fv, "findings": findings, "trace": _trace(trace)}
+
+
+def to_format1_llm(pk, findings, trace, case_id=None, status="ok", error=None):
+    """Verification 用 LLM 版（findings 已是格式一）時的整組輸出，final_verdict 用珮君的 final_verdict()。"""
+    from verification_agent import final_verdict
+    findings = [{k: v for k, v in f.items() if k != "pair"} for f in findings]
+    return {"case_id": case_id, "system": "system2", "status": status, "error": error,
+            "documents": documents(pk), "final_verdict": final_verdict(findings), "findings": findings,
+            "trace": _trace(trace)}
 
 
 def write_case(data, out_dir="results_system2"):
@@ -53,14 +61,3 @@ def write_case(data, out_dir="results_system2"):
     p = os.path.join(out_dir, f"case_{int(data['case_id']):02d}.json")
     json.dump(data, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     return p
-
-
-def to_format1_llm(pk, findings, trace, case_id=None, status="ok", error=None):
-    """Verification 用 LLM 版（findings 已是格式一）時的整組輸出，final_verdict 用珮君的 final_verdict()。"""
-    from verification_agent import final_verdict
-    base = to_format1(pk, [], trace, case_id, status, error)
-    base["findings"] = findings
-    base["final_verdict"] = final_verdict(findings)
-    for d in base["documents"]:
-        pass
-    return base

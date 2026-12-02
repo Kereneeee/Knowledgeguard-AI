@@ -1,4 +1,5 @@
 """用真文件＋真 Gemini 跑答案表的 10 組（在你自己的電腦上跑）。
+※ 實驗用：直接 import 工具，沒有經過 MCP Server。完整流程（MCP＋4 個 Agent）請用 run_pipeline.py。
 準備：
   1. pip install google-genai mcp scikit-learn      （pdftotext 要有：Windows 可裝 poppler，或改用 pdfplumber）
   2. 設環境變數 GEMINI_API_KEY（不要寫進檔案）
@@ -39,12 +40,13 @@ def parse(path, doc_id):
     return d, {"doc_id": doc_id, "file": d["file"], "title": d["title"], "header": [], "passages": ps}
 
 
-def candidates(a, b):
-    """回傳 [(pair, 說明)]：同標題＝新舊版，先逐條對齊（條號對不上就改主題配對）；否則主題配對。"""
+def candidates(a, b, newer=None):
+    """回傳 [(pair, 說明)]：同標題＝新舊版，先逐條對齊（條號對不上就改主題配對）；否則主題配對。
+    newer＝compare_docs 依內文日期／學期判斷的較新那份；判斷不出新舊就不逐條對齊（不看代號大小）。"""
     from verification_agent import base_title
     seg = lambda p, d: {"doc_id": d["doc_id"], "location": p["label"], "text": p["text"], "rule": None}
-    if base_title(a["title"]) == base_title(b["title"]):
-        old, new = (a, b) if a["doc_id"] < b["doc_id"] else (b, a)          # 代號小的當舊版（R1<R2、R3<R5）
+    if base_title(a["title"]) == base_title(b["title"]) and newer in (a["doc_id"], b["doc_id"]):
+        old, new = (b, a) if newer == a["doc_id"] else (a, b)
         al = align_articles(old, new)
         if sum(r["status"] in ("changed", "deleted") for r in al) >= sum(r["status"] == "added" for r in al):
             out = []
@@ -78,7 +80,7 @@ def main():
         found = [glob.glob(f"{DOCS_DIR}/**/{r[k]}_*.pdf", recursive=True)[0] for k in ("doc1", "doc2")]
         (da, A), (db, B) = (parse(p, r[k]) for p, k in zip(found, ("doc1", "doc2")))
         docs = {da["doc_id"]: da, db["doc_id"]: db}
-        cands = candidates(A, B)
+        cands = candidates(A, B, va.compare_docs(da, db)["newer"])
         print(f"\n第 {q} 組 {r['doc1']} vs {r['doc2']}（答案 {r['expected']}）配到 {len(cands)} 組段落")
         findings, trace = [], [{"step": 1, "agent": "Retrieval Agent", "tool": "passage_retrieval",
                                 "summary": f"配到 {len(cands)} 組段落"}]
