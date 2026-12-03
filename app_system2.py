@@ -506,15 +506,15 @@ def code_from_name(name: str) -> str:
 
 
 def tab_check():
-    show('<div class="kg-lead">上傳兩份以上的規定或公告，系統會找出彼此矛盾、過期或寫得模糊的地方，每個判斷都附原文證據。</div>')
-    files = st.file_uploader("上傳文件（PDF，至少兩份，可以一次選多個）", type=["pdf"], accept_multiple_files=True)
+    show('<div class="kg-lead">上傳兩份規定或公告，系統會找出彼此矛盾、過期或寫得模糊的地方，每個判斷都附原文證據。</div>')
+    files = st.file_uploader("上傳文件（PDF，請選 2 份，可以一次選兩個）", type=["pdf"], accept_multiple_files=True)
     if st.button("開始檢查", type="primary", disabled=not files):       # 沒有上傳檔案時按鈕是灰的
-        if len(files) < 2:
-            show(note("請至少上傳兩份文件，系統才有東西可以比對。", "amber", ICON_ALERT))
+        if len(files) != 2:                                             # 後端一次只比兩份（system2.analyze 只收 2 份）
+            show(note(f"請上傳剛好 2 份文件，系統一次比對兩份（你現在選了 {len(files)} 份）。", "amber", ICON_ALERT))
         else:
             st.session_state["uploaded"] = {f.name: f.getvalue() for f in files}  # 留著做原文預覽
             if DATA_MODE == "backend":
-                with st.spinner("檢查中，大約需要一分鐘…"):
+                with st.spinner("檢查中，需要幾分鐘（AI 要逐段拆規定再比對），請不要關掉這一頁…"):
                     st.session_state["check_data"] = check_documents(files=files)
             else:
                 # 示範模式沒有真的 AI，只能用檔名找出對應的假資料（真正的系統不看檔名）
@@ -538,7 +538,7 @@ def tab_check():
 
     data = st.session_state.get("check_data")
     if not data:                                                  # 還沒檢查時，告訴使用者可以做什麼
-        show('<div class="empty"><b>還沒有檢查結果</b>上傳兩份以上的文件後按「開始檢查」，結果會顯示在這裡。</div>')
+        show('<div class="empty"><b>還沒有檢查結果</b>上傳兩份文件後按「開始檢查」，結果會顯示在這裡。</div>')
         return
     if show_status_error(data):
         return
@@ -843,6 +843,19 @@ def scroll_to_last_question(box_key: str, item_selector: str, offset: int = 8):
     }}, 350);</script>""", height=1)
 
 
+def all_questions() -> list:
+    """小幫手輸入框的建議題目：預設問題＋題庫裡的題目（不重複、照原本順序）"""
+    qs = [q for _, q in BOT_QUESTIONS] + [q["question"] for q in load_mock_cohort()] + [q["question"] for q in load_mock_qa()]
+    return list(dict.fromkeys(qs))
+
+
+def bot_send():
+    q = st.session_state.get("bot_q")
+    if q and q.strip():
+        handle_question(q)                                        # 選了建議題目或按 Enter，就當成問了這一題
+    st.session_state["bot_q"] = None                              # 清空輸入框，下次可以再問
+
+
 # ---------- 右下角的小幫手：不管在哪一頁都可以問 ----------
 def floating_bot():
     with st.container(key="kgbot"):                              # key 讓 CSS 把它固定在右下角
@@ -884,16 +897,29 @@ def floating_bot():
                         if st.button(short, key=f"botq_{i}", help=q):
                             handle_question(q)
                             st.rerun()
-            with st.form("bot_form", clear_on_submit=True, border=False):  # 送出後清空輸入框
-                c1, c2 = st.columns([5, 1], gap="small", vertical_alignment="bottom")  # 輸入框和送出鈕放同一行，比較省空間
-                q = c1.text_input("問題", placeholder="自己輸入問題，按 Enter 送出", label_visibility="collapsed")
-                if c2.form_submit_button("送出", type="primary", width="stretch") and q.strip():
-                    handle_question(q)
-                    st.rerun()
+            # 輸入框：打字時會跳出含有這些字的題目，點一題就送出；沒有想要的題目，直接按 Enter 也會送出自己打的字
+            st.selectbox("問題", all_questions(), index=None, key="bot_q", on_change=bot_send,
+                         accept_new_options=True, label_visibility="collapsed",
+                         placeholder="輸入問題（打「請假」會跳出相關題目）")
 
 
 # ---------- 主畫面 ----------
 show(CSS)                                                        # 套用樣式
+# 小幫手輸入框的下拉選單：Streamlit 內建會把「直接送出自己打的字」寫成英文「Add: …」，改成中文「直接問：…」
+st.iframe("""<script>
+const doc = window.parent.document;
+if (!window.parent.__kgAddFix) {
+  window.parent.__kgAddFix = true;
+  new MutationObserver(() => {
+    doc.querySelectorAll('[role="option"]').forEach(li => {
+      const walker = doc.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+      let t; while ((t = walker.nextNode())) {
+        if (t.nodeValue.startsWith("Add: ")) t.nodeValue = "直接問：" + t.nodeValue.slice(5);
+      }
+    });
+  }).observe(doc.body, {childList: true, subtree: true, characterData: true});
+}
+</script>""", height=1)
 st.session_state.setdefault("chat", [])
 st.session_state.setdefault("pending", None)                     # 機器人正在等學生回答的反問
 st.session_state.setdefault("profile", {"department": None, "entry_year": None})  # 學生的系所、入學年度
