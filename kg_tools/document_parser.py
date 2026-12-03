@@ -114,21 +114,30 @@ def has_punct(s: str) -> bool:
 # ======================================================================
 # 1. 讀檔 → 行（每行標上頁碼）
 # ======================================================================
+def _read_pdf(source) -> list:
+    import pymupdf
+    doc = pymupdf.open(stream=source, filetype="pdf") if isinstance(source, (bytes, bytearray)) else pymupdf.open(source)
+    with doc:
+        return [(i + 1, line) for i, page in enumerate(doc) for line in page.get_text().splitlines()]
+
+
+def _read_docx(source) -> list:
+    import io
+    import docx
+    d = docx.Document(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source)
+    return [(None, line) for p in d.paragraphs for line in p.text.splitlines()]
+
+
 def read_lines(source, filename: str) -> list:
     """回傳 [(page, line)]；page 從 1 開始，DOCX／TXT 沒有頁碼填 None"""
     ext = os.path.splitext(filename)[1].lower()
     if ext not in SUPPORTED:
         raise ValueError(f"不支援的檔案類型「{ext}」，只接受 {', '.join(SUPPORTED)}")
-    if ext == ".pdf":
-        import pymupdf
-        doc = pymupdf.open(stream=source, filetype="pdf") if isinstance(source, (bytes, bytearray)) else pymupdf.open(source)
-        with doc:
-            return [(i + 1, line) for i, page in enumerate(doc) for line in page.get_text().splitlines()]
-    if ext == ".docx":
-        import io
-        import docx
-        d = docx.Document(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source)
-        return [(None, line) for p in d.paragraphs for line in p.text.splitlines()]
+    if ext in (".pdf", ".docx"):
+        try:
+            return _read_pdf(source) if ext == ".pdf" else _read_docx(source)
+        except Exception as e:                       # 壞檔、副檔名跟內容不符：原本的英文訊息會帶暫存路徑，只回檔名
+            raise ValueError(f"無法開啟「{os.path.basename(filename)}」，可能不是 {ext[1:].upper()} 檔或檔案已損壞") from e
     raw = source if isinstance(source, (bytes, bytearray)) else open(source, "rb").read()
     for enc in ("utf-8-sig", "cp950"):
         try:

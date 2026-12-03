@@ -74,8 +74,11 @@ def document_parser(path: str | None = None, doc_id: str | None = None) -> dict:
             if parsed is None:
                 raise ValueError(f"資料庫裡沒有 {doc_id}，第一次要給 path 讓我解析這份文件")
             return parsed
-        parsed = parse_document(path, doc_id=doc_id or store.next_doc_id(conn))
-        store.save(conn, parsed)
+        parsed = parse_document(path, doc_id=doc_id)
+        if doc_id:
+            store.save(conn, parsed)
+        else:
+            store.save_new(conn, parsed)                # 取號＋存檔同一個交易：同時上傳不會撞號
         return parsed
     finally:
         conn.close()

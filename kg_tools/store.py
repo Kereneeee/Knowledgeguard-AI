@@ -5,6 +5,7 @@ KnowledgeGuard AI — 解析結果資料庫（SQLite，Python 內建，不用另
 資料庫位置：環境變數 KG_DB_PATH，沒設就用 data/kg_store.sqlite（已加進 .gitignore，不會被 commit）。
 """
 
+import contextlib
 import json
 import os
 import re
@@ -35,7 +36,7 @@ def connect(db_path: str = None) -> sqlite3.Connection:
     path = db_path or os.getenv("KG_DB_PATH") or DEFAULT_DB
     if path != ":memory:":
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=30)             # 別的程式正在寫時最多等 30 秒，不直接報錯
     conn.executescript(SCHEMA)
     if "scope" not in [c[1] for c in conn.execute("PRAGMA table_info(rules)")]:   # 舊的資料庫：補上 scope 欄位
         conn.execute("ALTER TABLE rules ADD COLUMN scope TEXT")
@@ -51,19 +52,54 @@ def next_doc_id(conn) -> str:
     return f"D{max(nums, default=0) + 1}"
 
 
-def save(conn, parsed: dict) -> None:
-    """存一份 parse_document() 的結果；同一個 doc_id 重新解析會整份覆蓋"""
+@contextlib.contextmanager
+def _write_lock(conn):
+    """BEGIN IMMEDIATE：一開始就拿到寫入鎖，別的程式（另一個 MCP Server）要等這個交易結束才能寫"""
+    level = conn.isolation_level
+    conn.isolation_level = None                      # 自己控制 BEGIN／COMMIT
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+    finally:
+        conn.isolation_level = level
+
+
+def _write(conn, parsed: dict) -> None:
     d = parsed["document"]
-    with conn:
-        conn.execute("DELETE FROM passages WHERE doc_id = ?", (d["doc_id"],))
-        conn.execute("DELETE FROM rules WHERE doc_id = ?", (d["doc_id"],))      # 段落變了，舊的拆解結果作廢
-        conn.execute("INSERT OR REPLACE INTO documents (doc_id, file, title, issuer, level, date, term, date_text, "
-                     "injection_detected, injection_quotes) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                     (*(d[k] for k in DOC_FIELDS[:-1]), int(d["injection_detected"]),
-                      json.dumps(parsed.get("injection_quotes", []), ensure_ascii=False)))
-        conn.executemany("INSERT INTO passages (doc_id, seq, location, text, page, kind) VALUES (?,?,?,?,?,?)",
-                         [(d["doc_id"], i, p["location"], p["text"], p["page"], p.get("kind", "body"))
-                          for i, p in enumerate(parsed["passages"])])
+    old = conn.execute("SELECT location, text FROM passages WHERE doc_id = ? ORDER BY seq", (d["doc_id"],)).fetchall()
+    new = [(p["location"], p["text"]) for p in parsed["passages"]]
+    conn.execute("DELETE FROM passages WHERE doc_id = ?", (d["doc_id"],))
+    if old != new:                                   # 段落有變，舊的拆解結果作廢；內容完全相同就保留，不用再花 AI 額度
+        conn.execute("DELETE FROM rules WHERE doc_id = ?", (d["doc_id"],))
+    conn.execute("INSERT OR REPLACE INTO documents (doc_id, file, title, issuer, level, date, term, date_text, "
+                 "injection_detected, injection_quotes) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                 (*(d[k] for k in DOC_FIELDS[:-1]), int(d["injection_detected"]),
+                  json.dumps(parsed.get("injection_quotes", []), ensure_ascii=False)))
+    conn.executemany("INSERT INTO passages (doc_id, seq, location, text, page, kind) VALUES (?,?,?,?,?,?)",
+                     [(d["doc_id"], i, p["location"], p["text"], p["page"], p.get("kind", "body"))
+                      for i, p in enumerate(parsed["passages"])])
+
+
+def save(conn, parsed: dict) -> None:
+    """存一份 parse_document() 的結果；同一個 doc_id 重新解析會整份覆蓋。
+    段落（位置＋原文）跟資料庫裡的完全相同時，保留原本的 Rule Extraction 結果"""
+    with _write_lock(conn):
+        _write(conn, parsed)
+
+
+def save_new(conn, parsed: dict) -> str:
+    """沒有代號的文件（網頁上傳）：取號（D1、D2…）和存檔在同一個交易裡完成，
+    兩個程式同時上傳也不會拿到同一個號碼、互相覆蓋。會把號碼填進 parsed["document"]["doc_id"]，並回傳號碼"""
+    with _write_lock(conn):
+        doc_id = next_doc_id(conn)
+        parsed["document"]["doc_id"] = doc_id
+        _write(conn, parsed)
+    return doc_id
 
 
 def load(conn, doc_id: str):
