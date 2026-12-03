@@ -62,7 +62,9 @@ def test_tools_over_stdio(tmp_path):
 
     a = payload(r[0])
     assert a["document"]["doc_id"] == "S6" and a["document"]["injection_detected"] is True
-    assert a["document"]["date"] == "2026-09-08" and len(a["passages"]) == 6
+    assert a["document"]["date"] == "2026-09-08" and len(a["passages"]) == 7
+    assert a["passages"][0]["location"] == "文件開頭" and a["passages"][0]["kind"] == "header"
+    assert all(p["kind"] == "body" for p in a["passages"][1:])
     b = payload(r[1])
     assert b["document"]["doc_id"] == "D1"                  # 沒給代號：依序編 D1
     assert b["document"]["date"] is None and b["document"]["level"] == "處室"
@@ -83,7 +85,8 @@ def test_tools_over_stdio(tmp_path):
     assert t["pairs"] and all(x["match"] == "主題" for x in t["pairs"])
     e = payload(r[15])
     assert e["supported"] is False and e["unsupported_quotes"] == ["沒有這句話"]
-    assert e["details"][0]["found_in"] == "S6:第三點"
+    assert e["details"][0] == {"quote": "全體住宿生均應出席", "found_in": "S6:第三點", "source": "passage"}
+    assert e["details"][1]["source"] is None and e["header_quotes"] == []
     assert r[16].is_error and "找不到這些段落" in r[16].content[0].text
 
 

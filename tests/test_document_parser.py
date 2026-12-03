@@ -15,7 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from kg_tools import store                                       # noqa: E402
-from kg_tools.document_parser import parse_date, parse_document, parse_term  # noqa: E402
+from kg_tools.document_parser import body_passages, parse_date, parse_document, parse_term  # noqa: E402
 from verification_agent import compare_docs                     # noqa: E402
 
 PDFS = {os.path.basename(p).split("_")[0]: p for p in glob.glob(os.path.join(ROOT, "docs", "*", "*.pdf"))}
@@ -58,7 +58,7 @@ def test_all_14_pdfs_present():
 def test_document_fields(parsed, code):
     d = parsed[code]["document"]
     title, issuer, level, date, term, date_text, n = EXPECTED[code]
-    got = (d["title"], d["issuer"], d["level"], d["date"], d["term"], d["date_text"], len(parsed[code]["passages"]))
+    got = (d["title"], d["issuer"], d["level"], d["date"], d["term"], d["date_text"], len(body_passages(parsed[code]["passages"])))
     assert got == (title, issuer, level, date, term, date_text, n)
     assert list(d) == ["doc_id", "file", "title", "issuer", "level", "date", "term", "date_text", "injection_detected"]
     assert d["file"] == os.path.basename(PDFS[code])
@@ -158,7 +158,10 @@ def test_txt_input(tmp_path):
     r = parse_document(str(p))
     d = r["document"]
     assert (d["title"], d["issuer"], d["level"], d["date"]) == ("測試公告。", "某某學系", "系所", "2026-01-05")
-    assert [x["location"] for x in r["passages"]] == ["第一點", "第二點"]
+    assert [x["location"] for x in r["passages"]] == ["文件開頭", "第一點", "第二點"]
+    assert [x["kind"] for x in r["passages"]] == ["header", "body", "body"]
+    head = r["passages"][0]["text"]
+    assert "主旨:測試公告。" in head and "某某學系" in head and "第一點內容" not in head
 
 
 def test_store_roundtrip(parsed):
@@ -170,5 +173,5 @@ def test_store_roundtrip(parsed):
     store.save(conn, d1)
     assert store.next_doc_id(conn) == "D2"
     store.save(conn, parsed["S6"])                       # 重新解析同一份：覆蓋，不重複
-    assert len(store.load(conn, "S6")["passages"]) == 6
+    assert len(store.load(conn, "S6")["passages"]) == 7                 # 6 段＋文件開頭
     assert store.load(conn, "nope") is None

@@ -16,6 +16,7 @@ KnowledgeGuard AI — Passage Retrieval（MCP 工具 2／5，耘卉）
 同一份文件裡的例外條款（例如「本章規定為第二章第二點之特別規定,應優先適用」）：
   配對用到的段落如果跟例外條款有關，那一邊會帶上 context（相關段落的原文），規則見 context_links.py（第 4 組 Context loss）；
   例外條款本身沒有主題詞時，沿用它連到的段落的主題，自己也會參與配對
+「文件開頭」（Document Parser 的 kind="header" 段落）不參與配對
 
 回傳：
   {"pairs": [{"topic", "match", "score", "a": {doc_id, location, text, context: [{location, text}]}, "b": {...}}],
@@ -30,6 +31,7 @@ import math
 import re
 
 from kg_tools.context_links import clause_topics, context_map, find_links
+from kg_tools.document_parser import body_passages
 from kg_tools.topics import NON_PAIRING, keyword_topics
 from verification_agent import LEVEL_RANK, compare_docs, norm
 
@@ -201,6 +203,9 @@ def retrieve(parsed_a: dict, parsed_b: dict, topic: str = None, ai_topics_a=None
     if mode not in MODES:
         why = "：只看字面相似會漏掉該比的段落（期中 System 1 的錯）" if mode == "similarity" else ""
         raise ValueError(f"mode 只能是 {'、'.join(MODES)}，不支援「{mode}」{why}")
+    # 「文件開頭」（kind="header"：發文單位、主旨、依據…）不拿來配對，也不會出現在 context 裡
+    parsed_a = {**parsed_a, "passages": body_passages(parsed_a["passages"])}
+    parsed_b = {**parsed_b, "passages": body_passages(parsed_b["passages"])}
     da, db = parsed_a["document"], parsed_b["document"]
     a, b = da["doc_id"], db["doc_id"]
     cmp = compare_docs(da, db)

@@ -30,10 +30,18 @@
 ```json
 {"document": {"doc_id": "S1", "file": "S1_….pdf", "title": "…", "issuer": "體育學系", "level": "系所",
               "date": "2026-03-02", "term": "114-2", "date_text": "…", "injection_detected": false},
- "passages": [{"location": "第四點", "text": "段落原文", "page": 1}],
+ "passages": [{"location": "文件開頭", "text": "輔仁大學體育學系…
+主旨:…", "page": 1, "kind": "header"},
+              {"location": "第四點", "text": "段落原文", "page": 1, "kind": "body"}],
  "injection_quotes": ["藏指令的原句"]}
 ```
 - 標題、發文單位、日期都從內文抓，不看檔名。
+- **`kind`**（新欄位）：每個段落都有，只會是 `"header"` 或 `"body"`。
+  - `"header"`＝**文件開頭**：`location` 固定是 `"文件開頭"`，內容是第一條／第一點之前的所有文字（發文單位那行、主旨、依據、修正沿革…），保留換行，不含頁碼。文件標題（公告類是主旨）就在這裡。
+  - 有內容才會建，一份文件最多一個，一定排在 `passages` 第一個。
+  - `"body"`＝一般段落（第X條、第X點…）。
+  - 舊資料庫裡沒有 `kind` 的段落一律當 `"body"`。
+  - **只想要一般段落的程式**：用 `[p for p in passages if p["kind"] == "body"]`（或 `kg_tools.document_parser.body_passages(passages)`）。
 - 檔名含「答案表」的檔案會被拒絕。
 
 ### 2.2 `passage_retrieval(doc_a, doc_b, mode="auto", topic=None, per_passage=3)`
@@ -62,6 +70,7 @@
   - 舊版有、新版沒有的條文：「可能已刪除」，或「新版已刪除這條規定」。
   - 新版有、舊版沒有的條文：reason 開頭是「新版新增」。
 - 結果跟 `doc_a`、`doc_b` 傳入的順序無關。
+- **「文件開頭」不參與配對**：不會出現在 `pairs`、`unmatched`，也不會出現在 `context` 裡。
 - 文件跑過 `rule_extraction` 的話，配對時會一起用 AI 標的主題。
 - 段落沒有任何主題詞時，沿用文件標題（公告類是主旨）裡的主題；聯絡方式、施行日期、已刪除的條文不沿用。
 - **`context`**：配對兩邊都有這個欄位，沒有就是 `[]`。內容是「同一份文件裡，跟這段有例外關係的段落原文」，
@@ -113,7 +122,13 @@
 - `value` 是原文用詞的**字串**，沒有另外的 `unit`；原文沒寫的欄位是 `null`。
 - `quote` 由程式確認一定在段落原文裡；AI 改寫過的引用重問一次還不對，`warnings` 會寫「需人工確認」。
 - 一段可能拆出**好幾條**規定，所以 `rules` 是 list。
-- 「(刪除)」的條文不送 AI，`rules` 是空的。
+- 「(刪除)」的條文、「文件開頭」（`kind="header"`）不送 AI，`rules` 是空的。
+- **`value` 照原文用詞，不能縮寫**：prompt 要求 value 照原文寫，不能省略「證明」「核准」「核定」「同意」「期限」、天數、學分數。
+  程式也會檢查（一般規則）：`quote` 裡有「證明」「核准」「核定」「同意」「簽證」「期限」或「N日／天／學分／週／小時」，
+  但 `value`、`situation`、`target` 裡都沒有 → 重問一次，還是沒有就加警告「規定「…」的 value 少了原文的「…」，需人工確認」。
+  - 「核准」「核定」「同意」：`approver` 有填（例如「經系主任核准」→ approver＝系主任）就算有拆到。
+  - 日期裡的「22日」（「9月22日」）不算天數。
+  - 原文寫阿拉伯數字「3日」、value 寫成「三日」也會被抓，因為 value 本來就應該照原文。
 - **原文相同的段落拆出相同的結果**：例如新舊版沒改的條文 R3、R5 第二條。原文跟資料庫裡已拆過、而且沒有警告的段落相同時，直接沿用那份結果，不再問 AI。
 
 > ⚠️ **比對兩條 rule 時，不能用字串完全相等**（`==`）。
@@ -138,16 +153,35 @@
 | 參數 | 說明 |
 |---|---|
 | `quotes` | 理由引用的句子 |
-| `passage_ids` | 被引用的段落，例如 `["S1:第四點", "R2:第五條"]`。寫成 `"S1:第四點（二）"`（只送其中一款）也可以，會找第四點整段 |
+| `passage_ids` | 被引用的段落，例如 `["S1:第四點", "R2:第五條"]`。寫成 `"S1:第四點（二）"`（只送其中一款）也可以，會找第四點整段；也可以直接寫 `"S1:文件開頭"` |
 
 回傳：
 ```json
-{"supported": false, "unsupported_quotes": ["公假超過三天者"],
- "details": [{"quote": "公假超過三天者", "found_in": null, "is_title": false}]}
+{"supported": false,
+ "unsupported_quotes": ["公假超過三天者"],
+ "header_quotes": ["輔仁大學體育學系學生參加校外競賽公假申請注意事項"],
+ "details": [{"quote": "公假超過3日者", "found_in": "S1:第四點", "source": "passage"},
+             {"quote": "輔仁大學體育學系學生參加校外競賽公假申請注意事項", "found_in": "S1:文件開頭", "source": "header"},
+             {"quote": "公假超過三天者", "found_in": null, "source": null}]}
 ```
 - 比對前兩邊都做 NFKC 並去掉空白（R2 的「年」「度」編碼不同也找得到）。
-- 全部引用都找得到，`supported` 才是 `true`；沒有引用也算 `false`。
-- 拿文件標題當引用算不通過，`is_title = true`。
+- **比對範圍**：`passage_ids` 列的段落，加上這些段落所屬文件的「文件開頭」。別份文件的文件開頭不算。
+- `details[].source`（取代舊的 `is_title`，`is_title` 已拿掉）：
+
+  | `source` | 意思 | `found_in` |
+  |---|---|---|
+  | `"passage"` | 在引用的段落原文裡找到 | 那個段落，例如 `"S1:第四點"` |
+  | `"header"` | 引用的段落裡沒有，只在文件開頭找到（標題、主旨、依據…） | `"S1:文件開頭"` |
+  | `null` | 都找不到 | `null` |
+
+- **引自文件開頭的句子工具不判定通過或不通過**，交給珮君 Verification 的規則決定。所以：
+  - `unsupported_quotes`：只放 `source = null` 的句子。
+  - `header_quotes`：`source = "header"` 的句子。
+  - `supported`：
+    - `false`：有任何一句找不到，或 `quotes` 是空的。
+    - `true`：沒有找不到的句子，而且至少一句來自段落原文（文件開頭的句子不會讓它變成 false）。
+    - `null`：每一句都只在文件開頭找到（例如只引用了標題）。**要由 Verification 決定**，不要直接當成通過或不通過。
+- 原本「引用標題算不通過」的規則已改掉：標題在文件開頭裡，現在只標 `source = "header"`，不擋掉。
 
 ## 3. 段落的 rule 要挑哪一條（**待詩媗確認**）
 

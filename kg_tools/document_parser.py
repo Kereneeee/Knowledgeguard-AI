@@ -218,6 +218,14 @@ def join_text(parts: list) -> str:
     return out
 
 
+HEADER_LOCATION = "文件開頭"
+
+
+def body_passages(passages: list) -> list:
+    """只留一般段落（kind="body"），拿掉「文件開頭」。舊資料沒有 kind 欄位的都算一般段落"""
+    return [p for p in passages if p.get("kind", "body") != "header"]
+
+
 def split_passages(lines: list, marks: list, signature_idx=None) -> tuple:
     """回傳 (header_lines, passages)。header 是第一個章／條／點之前的部分（標題、日期、主旨…）"""
     first = next((i for i, m in enumerate(marks) if m and m[0] in ("chapter", "article", "point")), len(lines))
@@ -254,10 +262,16 @@ def split_passages(lines: list, marks: list, signature_idx=None) -> tuple:
         passages.append(cur)
 
     out = []
+    # 文件開頭：第一個章／條／點之前的內容（發文單位、日期、主旨、依據…，頁碼已在 clean_lines 拿掉）
+    # S4 的「編印說明」是後面各點的小節名稱，不算文件開頭
+    head_lines = [(pg, t) for pg, t in lines[:first] if t != pre_section]
+    head_text = "\n".join(t for _, t in head_lines)               # 每行是不同欄位（發文日期、字號、主旨…），保留換行
+    if head_text.strip():
+        out.append({"location": HEADER_LOCATION, "text": head_text, "page": head_lines[0][0], "kind": "header"})
     for p in passages:
         if p.get("is_chapter") and len(p["parts"]) <= 1:  # 只有章名、沒有內文
             continue
-        out.append({"location": p["location"], "text": join_text(p["parts"]), "page": p["page"]})
+        out.append({"location": p["location"], "text": join_text(p["parts"]), "page": p["page"], "kind": "body"})
     return header, out
 
 

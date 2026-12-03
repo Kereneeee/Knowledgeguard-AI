@@ -20,6 +20,7 @@ context 的格式照珮君 verification_agent 支援的：[{"location": "第九�
 """
 import re
 
+from kg_tools.document_parser import body_passages
 from verification_agent import norm
 
 NUM = "一二三四五六七八九十百零"
@@ -70,7 +71,7 @@ def _refs(text: str, here: str, locations: list) -> tuple:
 
 def find_links(parsed: dict) -> list:
     """找出一份文件裡的例外條款。回傳 [{"clause": location, "same_chapter": [...], "targets": [...]}]"""
-    passages = parsed["passages"]
+    passages = body_passages(parsed["passages"])                # 「文件開頭」不算
     locations = [p["location"] for p in passages]
     links = []
     for p in passages:
@@ -85,7 +86,7 @@ def find_links(parsed: dict) -> list:
 def context_map(parsed: dict) -> dict:
     """{location: [{"location", "text"}]}：每一段要一起帶給 Verification 的相關段落
     （格式照珮君 verification_agent 支援的 context：只有 location 和 text）"""
-    text = {p["location"]: p["text"] for p in parsed["passages"]}
+    text = {p["location"]: p["text"] for p in body_passages(parsed["passages"])}
     out = {}
     for link in find_links(parsed):
         r, s, t = link["clause"], link["same_chapter"], link["targets"]
@@ -101,7 +102,7 @@ def context_map(parsed: dict) -> dict:
 def clause_topics(parsed: dict, topics_of) -> dict:
     """{例外條款的 location: [主題]}：例外條款本身常常沒有主題詞（「本章規定為第二章第二點之特別規定,應優先適用」），
     沿用它連到的段落的主題，讓它也能參與配對。topics_of(passage) → 那一段的主題"""
-    by_loc = {p["location"]: p for p in parsed["passages"]}
+    by_loc = {p["location"]: p for p in body_passages(parsed["passages"])}
     out = {}
     for link in find_links(parsed):
         topics = []

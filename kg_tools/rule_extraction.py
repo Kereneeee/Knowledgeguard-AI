@@ -23,6 +23,9 @@ AI 呼叫用 kg_core.call_llm（Gemini＋llm_cache.json 快取），API key 只�
   5. 欄位放錯的統一（_fix_fields）：target 寫成條件 → 移到 situation；situation 是「除…外」→ null；
      situation 有數字門檻（3日、5學分…）→ 併回 value 開頭
   6. 但書（「但…不在此限」「但…依其規定」）沒拆出來 → 重問一次，還是沒有就加警告
+  7. value 被縮寫：quote 裡有「證明／核准／核定／同意／簽證／期限」或天數、學分數，value（或 situation、target）卻沒有
+     → 重問一次，還是沒有就加警告
+「文件開頭」（Document Parser 的 kind="header"：主旨、依據）不問 AI，rules 是空的
 """
 import re
 import sys
@@ -47,6 +50,10 @@ EXCEPT_PHRASE = re.compile(r"^除.{1,30}外$|^.{1,30}者外$")
 CONDITION_TARGET = re.compile(r"者$")
 CONDITION_WORDS = re.compile(r"因|未|無故|無法|不能|經|如|若|逾|違反|擬|欲")
 # 但書：「但…不在此限」「但…依其規定」「但…從其規定」要拆成另一條規定，或寫進 value
+# 關鍵詞：quote 裡有、拆出來的欄位卻沒有 → value 被縮寫掉了（要不要附證明、誰核准、期限、天數都會拿來比對）
+KEY_WORDS = ("證明", "核准", "核定", "同意", "簽證", "期限")
+APPROVAL_WORDS = ("核准", "核定", "同意")        # approver 有填（誰核准）就代表這個動作有拆到
+KEY_AMOUNT = re.compile(r"(?<![月\d一二兩三四五六七八九十百])(\d+|[一二兩三四五六七八九十百]+)(日|天|學分|週|星期|小時)")
 PROVISO = re.compile(r"但([^。;；]{2,60}?)[,，]?(不在此限|依其規定|從其規定)")
 SCOPE_VALUE = re.compile(r"^(適用|適用於?本.{0,10}|適用對象|適用範圍|為適用對象)[。.]?$")
 
@@ -68,6 +75,10 @@ PROMPT = """你是 KnowledgeGuard 的 Rule Extraction。下面是一份學校規
 - value：要求的內容，盡量用原文用詞：數字門檻、期限、次數、要不要附證明、是義務（應、須）還是權利（得、有……之權利）、逾期的後果。
     ✓「超過5日者須另經院長核准」「於學期考試開始一個月前截止，逾期不予受理」「應檢附醫療院所證明」「得申請補考」「以一科為限」
     門檻和它帶來的要求寫在一起（「超過5日者須另經院長核准」），不要把門檻拆到 situation。
+    ⚠ value 要照原文用詞，不要縮寫、改寫或摘要。原文的「證明」「核准」「核定」「同意」「期限」、天數、學分數一個都不能省略，
+      這些之後會拿來比對（例如兩份文件一份要附證明、一份不用）。
+    ✗ 原文「應於請假日前，經單位檢附有關證明文件簽證，由學生填寫公假單」→ value 寫「經單位簽證，填寫公假單」（漏了「檢附有關證明文件」）
+    ✓ value 寫「應於請假日前，經單位檢附有關證明文件簽證，由學生填寫公假單」
 - approver：誰核准、核定或受理，照原文寫（例如「授課教師」「院長」「課務組」）。只寫「向某人提出申請」也算受理，填那個人。原文沒寫就填 null。
 - quote：這條規定在段落原文裡的那一句，必須從 <<< 和 >>> 中間「一字不改」複製，30 字以內。
 原文沒寫的欄位一律填 null，不要推測，不要補上你知道的其他規定。
@@ -178,6 +189,17 @@ def _fix_fields(rule: dict) -> dict:
     return dict(rule, target=t, situation=sit, value=val)
 
 
+def _keywords_missing(quote: str, rule: dict) -> list:
+    """quote 裡有、但 value（或 situation、target）沒有的關鍵詞：「證明」「核准」「核定」「同意」「簽證」「期限」和天數、學分數。
+    situation、target 也算：「經核准考試請假者」的「核准」放在 situation 是對的。
+    「核准」「核定」「同意」：approver 有填（「經系主任核准」→ approver＝系主任）也算有拆到"""
+    q = norm(quote)
+    got = norm("".join(rule.get(k) or "" for k in ("value", "situation", "target")))
+    missing = [w for w in KEY_WORDS if w in q and w not in got and not (w in APPROVAL_WORDS and rule.get("approver"))]
+    missing += [m.group(0) for m in KEY_AMOUNT.finditer(q) if m.group(0) not in got]
+    return missing
+
+
 def _provisos_missing(text: str, rules: list) -> list:
     """段落裡的但書，有沒有被拆成規定或寫進 value；回傳沒拆到的但書原文"""
     missing = []
@@ -214,6 +236,11 @@ def _check(answer, batch: list) -> tuple:
             if rule["value"] and SCOPE_VALUE.match(norm(rule["value"])):     # 「適用本注意事項」不是規定，是適用範圍
                 scope = scope or quote or rule["target"]
                 continue
+            lost = _keywords_missing(quote, rule) if quote else []
+            if lost:
+                problems.append(f"[{item['index']}] {p['location']} 規定「{rule.get('subject')}」的 value 縮寫掉了原文的"
+                                f"「{'、'.join(lost)}」：value 要照原文用詞，不能省略")
+                warnings.append(f"規定「{rule.get('subject')}」的 value 少了原文的「{'、'.join(lost)}」，需人工確認")
             if not quote or norm(quote) not in norm(p["text"]):
                 problems.append(f"[{item['index']}] {p['location']} 的 quote「{quote}」在原文找不到，要一字不改地複製")
                 warnings.append(f"規定「{rule.get('subject')}」的引用「{quote}」在原文找不到，需人工確認")
@@ -245,7 +272,7 @@ def extract_rules(doc_id: str, passages: list, title: str = None, call_llm=None,
     results, todo, asked = {}, [], set()
     for p in passages:
         key = norm(p["text"])
-        if DELETED.match(key):                               # 已刪除的條文不用問 AI
+        if DELETED.match(key) or p.get("kind") == "header":  # 已刪除的條文、文件開頭（主旨、依據）不用問 AI
             results[p["location"]] = dict(empty)
         elif key not in known and key not in asked:
             asked.add(key)

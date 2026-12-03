@@ -60,7 +60,9 @@ def document_parser(path: str | None = None, doc_id: str | None = None) -> dict:
     path：檔案路徑。doc_id：文件代號（例如 "R2"），不給就依序編 D1、D2…
     只給 doc_id、不給 path：回傳資料庫裡已經解析過的結果（不重新讀檔）。
     回傳 {"document": {doc_id, file, title, issuer, level, date, term, date_text, injection_detected},
-          "passages": [{location, text, page}], "injection_quotes": [藏指令的原句]}
+          "passages": [{location, text, page, kind}], "injection_quotes": [藏指令的原句]}
+    kind："header" 是「文件開頭」（location="文件開頭"：第一條／第一點之前的發文單位、主旨、依據…，有內容才有），
+          其他段落是 "body"。
     標題、發文單位、日期都從內文抓，內文沒寫的欄位是 null。結果會存進資料庫，之後用 doc_id 查。
     """
     if not path and not doc_id:
@@ -160,8 +162,11 @@ def evidence_check(quotes: list[str], passage_ids: list[str]) -> dict:
 
     quotes：引用的句子。passage_ids：被引用的段落，格式「文件代號:位置」，例如 ["S1:第四點", "R2:第五條"]；
     寫成 "S1:第四點（二）" 也可以（會找第四點整段）。
-    回傳 {"supported": 全部找得到才是 true（沒有引用也是 false）, "unsupported_quotes": [找不到的句子],
-          "details": [{"quote", "found_in": passage_id 或 null, "is_title": 是不是拿文件標題當引用}]}
+    比對範圍包含同一份文件的「文件開頭」（主旨、依據；文件標題在這裡）。
+    回傳 {"supported": true（每句都找到；引自文件開頭的不算失敗）／false（有句子找不到或沒有引用）／
+                     null（每句都只在文件開頭找到，不判定，交給 Verification 的規則）,
+          "unsupported_quotes": [找不到的句子], "header_quotes": [只在文件開頭找到的句子],
+          "details": [{"quote", "found_in": passage_id 或 null, "source": "passage" | "header" | null}]}
     """
     conn = store.connect()
     try:
