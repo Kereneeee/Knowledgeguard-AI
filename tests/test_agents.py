@@ -17,7 +17,8 @@ def _run_stub(ids=None):
     old = run_pipeline.SERVER_CMD
     run_pipeline.SERVER_CMD = run_pipeline.STUB_SERVER
     try:
-        return asyncio.run(run_pipeline.run_all(ids))
+        report, trace, _ = asyncio.run(run_pipeline.run_all(ids))
+        return report, trace
     finally:
         run_pipeline.SERVER_CMD = old
 
@@ -40,8 +41,12 @@ def test_stub_authority_uses_newer_and_higher():
 
 
 def test_format1_keeps_nulls():
-    _run_stub(["P2"])
-    pk = run_pipeline.run_all.packets[0]
+    old = run_pipeline.SERVER_CMD
+    run_pipeline.SERVER_CMD = run_pipeline.STUB_SERVER
+    try:
+        _, _, (pk,) = asyncio.run(run_pipeline.run_all(["P2"]))
+    finally:
+        run_pipeline.SERVER_CMD = old
     pk.docs[pk.doc_a]["term"], pk.docs[pk.doc_a]["date"] = None, "2026-03-02"
     pk.rules = {pid: None for pid in pk.rules}               # 沒拆出 rule
     report = [{"pair": "P2", "topic": "x", "label": "Consistent", "reason": "r", "quotes": [], "prevails": None,
@@ -113,3 +118,43 @@ def test_pick_topic_pairs_adds_exception_pair():
              {"topic": "身心調適假", "match": "主題", "score": 0.31, "a": side("S4", pas_a[1], ctx), "b": side("S5", pas_b[0])}]
     locs = [p["a"]["location"] for _, p in pick_topic_pairs(cands, pas_a, pas_b, "S4")]
     assert "第九章第二點" in locs and len(locs) == 2                 # 一般規定和例外條款都送
+
+
+def test_evidence_header_only_accepts_consistent_only():
+    from verification_llm import LLMVerificationAgent
+    pk = Packet("P", "S2", "S3")
+
+    class TC:
+        async def call(self, agent, tool, **args):
+            return {"supported": None, "unsupported_quotes": [], "header_quotes": ["輔仁大學法律學系 公告"]}
+    ver = LLMVerificationAgent(None)
+    ok = {"result": "Consistent", "evidence_quotes": ["輔仁大學法律學系 公告"]}
+    asyncio.run(ver._evidence(TC(), ok, "S2:第二點", "S3:第二點", pk))
+    assert ok["result"] == "Consistent"                                    # 文件開頭可以證明適用範圍不同
+    bad = {"result": "Contradiction", "evidence_quotes": ["輔仁大學法律學系 公告"]}
+    asyncio.run(ver._evidence(TC(), bad, "S2:第二點", "S3:第二點", pk))
+    assert bad["result"] == "Insufficient" and "文件開頭" in bad["warnings"][0]  # 判矛盾要引段落內文
+    assert "「」" not in bad["warnings"][0]
+
+
+def test_error_output_has_no_verdict_and_clean_message():
+    from agents import MCP_PREFIX
+    assert MCP_PREFIX.sub("", "Error executing tool document_parser: 無法開啟「壞掉.pdf」") == "無法開啟「壞掉.pdf」"
+    pk = Packet("D", "D1", "D2")
+    report = [{"pair": "D", "topic": None, "label": "ERROR", "label_zh": "工具錯誤", "reason": "工具錯誤：無法開啟「壞掉.pdf」",
+               "quotes": [], "prevails": None, "sources": []}]
+    out = run_pipeline.to_output(pk, report, [])
+    assert out["status"] == "error" and out["final_verdict"] is None    # 出錯時網頁不會同時顯示判斷結果
+    assert out["error"] == "無法開啟「壞掉.pdf」"
+
+
+def test_identical_documents_are_consistent_without_search_again():
+    pk = Packet("D", "D1", "D2", identical="D1、D2 的段落內容完全相同，可能是同一份文件上傳了兩次")
+
+    class Boom:
+        async def run(self, *a):
+            raise AssertionError("內容相同不該判斷或重找")
+    asyncio.run(run_pipeline.verify(None, pk, Boom(), Boom(), Boom()))
+    out = run_pipeline.to_output(pk, [], [])
+    assert out["final_verdict"]["result"] == "Consistent" and "內容相同" in out["final_verdict"]["summary"]
+

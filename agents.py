@@ -7,7 +7,7 @@ from retrieval_real import narrow, pick_topic_pairs
 
 LABELS_ZH = {"Contradiction": "矛盾", "Outdated": "過期", "Ambiguous": "模糊",
              "Insufficient": "證據不足", "Consistent": "一致", "ERROR": "工具錯誤"}
-MAX_FINDINGS = 3          # 每組文件最多送幾組段落去判斷；被檢查那份的每一段只要有候選就至少送一組（第 4 組要比到例外條款）
+MAX_FINDINGS = 3          # 每組文件最多送幾組段落去判斷（被檢查那份每段最多一組，依分數取前 3）；例外條款補送的另外加，不算在內
 RETRY_PER_PASSAGE = 6     # 證據不足重找時，passage_retrieval 每段多給幾組候選
 CLAUSE = re.compile(r"[（(][一二三四五六七八九十]+[）)]$")   # 段落代號後面的款，例如「第三點(一)」
 
@@ -29,7 +29,10 @@ def split_pid(pid):
 
 
 class ToolError(Exception):
-    """MCP 工具回傳錯誤（例如文件沒解析過、沒有 API key）。"""
+    """MCP 工具回傳錯誤（例如文件沒解析過、沒有 API key）。訊息只留工具本身寫的那句（網頁會直接顯示）。"""
+
+
+MCP_PREFIX = re.compile(r"^\s*(Error executing tool \w+:\s*)+")   # MCP 套件在工具的錯誤訊息前加的字
 
 
 class ToolClient:
@@ -41,7 +44,7 @@ class ToolClient:
         res = await self.session.call_tool(tool, args)
         text = "".join(getattr(c, "text", "") for c in res.content)
         if getattr(res, "isError", False) or getattr(res, "is_error", False):
-            raise ToolError(f"{tool}: {text[:200]}")
+            raise ToolError(MCP_PREFIX.sub("", text)[:200])
         try:
             data = json.loads(text)
         except json.JSONDecodeError:                 # 工具回傳的不是 JSON，多半是例外訊息
@@ -72,6 +75,7 @@ class Packet:
     findings: list = field(default_factory=list)
     notes: list = field(default_factory=list)         # 工具的說明、重找的原因
     need: str | None = None                           # Verification 要求 Retrieval 重找的原因
+    identical: str | None = None                      # 兩份文件段落完全相同時，passage_retrieval 的說明（不用判斷、不重找）
 
 
 class RetrievalAgent:
@@ -88,7 +92,7 @@ class RetrievalAgent:
             doc = parsed["document"]
             ids.append(doc["doc_id"])
             pk.docs[doc["doc_id"]] = doc
-            self._passages[doc["doc_id"]] = parsed["passages"]
+            self._passages[doc["doc_id"]] = [p for p in parsed["passages"] if p.get("kind", "body") == "body"]   # 文件開頭不配對
             pk.flags += [{"doc": doc["doc_id"], "text": q} for q in parsed.get("injection_quotes", [])]
         pk.doc_a, pk.doc_b = ids
         await self.match(tc, pk)
@@ -98,6 +102,7 @@ class RetrievalAgent:
                           mode=pk.match_mode, per_passage=pk.per_passage)
         pk.unmatched = r.get("unmatched", [])
         pk.notes += r.get("notes", [])
+        pk.identical = next((n for n in r.get("notes", []) if "段落內容完全相同" in n), None)
         version = [p for p in r["pairs"] if p["match"] in ("版本對齊", "版本刪除")]
         chosen = self._version(version) if version else self._topic(r["pairs"], pk)
         pk.matches, pk.match_info, pk.passage_text, pk.context = [], {}, {}, {}
@@ -214,7 +219,7 @@ class VerificationAgent:
         quotes = [q for q in (pk.quotes.get(a), pk.quotes.get(b)) if q]
         if label != "Insufficient":
             chk = await tc.call(self.name, "evidence_check", quotes=quotes, passage_ids=[a, b])
-            if not chk["supported"]:
+            if chk["supported"] is not True:          # null＝只在文件開頭找到，規則版不接受
                 label, why = "Insufficient", "理由引用的原文在段落中找不到，已拒絕"
         prevails = cmp.get("newer") if label == "Outdated" else cmp.get("higher") if label == "Contradiction" else None
         return self._f(pk, a, b, label, why, quotes=quotes, prevails=prevails)

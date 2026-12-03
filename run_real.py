@@ -36,7 +36,7 @@ def parse(path, doc_id):
     r = parse_document(path, doc_id=doc_id)
     d = r["document"]
     ps = [{"label": p["location"], "no": _num(p["location"]), "text": re.sub(r"\s+", "", p["text"]),
-           "id": f"{doc_id}-{p['location']}"} for p in r["passages"]]
+           "id": f"{doc_id}-{p['location']}"} for p in r["passages"] if p.get("kind", "body") == "body"]   # 文件開頭不配對
     return d, {"doc_id": doc_id, "file": d["file"], "title": d["title"], "header": [], "passages": ps}
 
 

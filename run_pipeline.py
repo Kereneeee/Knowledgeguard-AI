@@ -33,7 +33,9 @@ def gold_pairs():
 
 
 async def verify(tc, pk, ret, ext, ver):
-    """Verification；證據不足就回 Retrieval 換個方式重找（最多 MAX_RETRY 次）。"""
+    """Verification；證據不足就回 Retrieval 換個方式重找（最多 MAX_RETRY 次）。兩份內容完全相同就不用判斷。"""
+    if pk.identical:
+        return
     for attempt in range(MAX_RETRY + 1):
         await ver.run(tc, pk)
         if pk.need and attempt < MAX_RETRY:
@@ -46,7 +48,8 @@ async def verify(tc, pk, ret, ext, ver):
 
 
 async def run_all(ids=None, pairs=None, ver=None):
-    """pairs：{組別: (文件A, 文件B, 正確答案或 None[, {"a": 路徑, "b": 路徑}])}；不給就用答案表（假工具時用 stub_data）。"""
+    """pairs：{組別: (文件A, 文件B, 正確答案或 None[, {"a": 路徑, "b": 路徑}])}；不給就用答案表（假工具時用 stub_data）。
+    回傳 (report, trace, packets)。packets 用回傳值、不放在共用變數，網頁同時有兩個人按分析也不會互相蓋掉。"""
     if pairs is None:
         from stub_data import PAIRS
         pairs = PAIRS if using_stub() else gold_pairs()
@@ -81,8 +84,8 @@ async def run_all(ids=None, pairs=None, ver=None):
                     await verify(tc, pk, ret, ext, ver)
                 except ToolError as e:
                     pk.findings = [ver._f(pk, None, None, "ERROR", f"工具錯誤：{e}")]
-            run_all.packets = [pk for pk, *_ in jobs]
-            return IntegrationAgent().run(run_all.packets), tc.trace
+            packets = [pk for pk, *_ in jobs]
+            return IntegrationAgent().run(packets), tc.trace, packets
 
 
 def to_output(pk, report, trace, case_id=None):
@@ -90,8 +93,13 @@ def to_output(pk, report, trace, case_id=None):
     from format1 import to_format1, to_format1_llm
     mine = [f for f in report if f["pair"] == pk.pair_id]
     tr = [t for t in trace if t.get("pair") == pk.pair_id]
-    if any(f["label"] == "ERROR" for f in mine if "label" in f):
-        return to_format1(pk, [], tr, case_id, status="error", error=mine[0]["reason"])
+    if any(f["label"] == "ERROR" for f in mine if "label" in f):   # 出錯：final_verdict 是 null，error 只留工具的訊息
+        return to_format1(pk, [], tr, case_id, status="error", error=mine[0]["reason"].removeprefix("工具錯誤："))
+    if pk.identical:                                  # 同一份文件上傳兩次：不判斷，直接說明
+        out = to_format1_llm(pk, [], tr, case_id=case_id)
+        out["final_verdict"] = {"result": "Consistent", "authoritative": None, "authority_basis": None,
+                                "summary": f"兩份文件內容相同。{pk.identical}", "warnings": []}
+        return out
     if mine and "sources" not in mine[0]:            # LLM 版 Verification（格式一 finding）
         return to_format1_llm(pk, mine, tr, case_id=case_id)
     return to_format1(pk, mine, tr, case_id=case_id)
@@ -103,7 +111,7 @@ def main(argv):
     nums = [a for a in argv if not a.startswith("--")]
     if "--stub" in flags:
         SERVER_CMD = STUB_SERVER
-        report, trace = asyncio.run(run_all([n.upper() for n in nums] or None))
+        report, trace, _ = asyncio.run(run_all([n.upper() for n in nums] or None))
         for f in report:
             print(f"[{f['pair']}] {f['label']}（{f['label_zh']}）｜{f['topic']}｜{f['reason']}")
             for w in f.get("warnings", []):
@@ -116,9 +124,9 @@ def main(argv):
     from verification_llm import LLMVerificationAgent
     from format1 import write_case
     gold = gold_pairs()
-    report, trace = asyncio.run(run_all([f"Q{n}" for n in nums] or None, gold, LLMVerificationAgent(call_llm)))
+    report, trace, packets = asyncio.run(run_all([f"Q{n}" for n in nums] or None, gold, LLMVerificationAgent(call_llm)))
     ok = tot = 0
-    for pk in run_all.packets:
+    for pk in packets:
         n = int(pk.pair_id[1:])
         data = to_output(pk, report, trace, case_id=n)
         write_case(data, os.path.join(ROOT, "results_system2"))
@@ -130,7 +138,7 @@ def main(argv):
         for f in data["findings"]:
             print(f"   {f['a']['doc_id']} {f['a']['location']} <-> {f['b']['doc_id']} {f['b']['location']}"
                   f" → {f['result']} {f.get('authoritative')} {f['reason'][:50]}")
-        v = data["final_verdict"]
+        v = data["final_verdict"] or {"result": "錯誤", "authoritative": None}
         hit = data["status"] == "ok" and v["result"] == expected
         ok += hit; tot += 1
         print(f"   整組：{v['result']} 以 {v['authoritative']} 為準 {'✔' if hit else '✘ 答案是 ' + expected}"

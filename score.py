@@ -26,7 +26,7 @@ def grade(pairs, expected):
     """假工具冒煙測試：跑 stub_data 的組別，比對規則版判斷的結果。"""
     import run_pipeline
     run_pipeline.SERVER_CMD = run_pipeline.STUB_SERVER
-    report, _ = asyncio.run(run_pipeline.run_all(pairs=pairs))
+    report, _, _ = asyncio.run(run_pipeline.run_all(pairs=pairs))
     got = {}
     for f in report:                      # 同一組有多筆時，取最嚴重的一筆
         if f["pair"] not in got or ORDER.index(f["label"]) < ORDER.index(got[f["pair"]]):

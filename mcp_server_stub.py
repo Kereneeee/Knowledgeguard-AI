@@ -36,7 +36,7 @@ def document_parser(path: str | None = None, doc_id: str | None = None) -> dict:
     quotes = [p["text"] for p in d["passages"] if INJECTION.search(p["text"])]
     return {"document": {"doc_id": doc_id, "file": d["file"], "title": d["family"], "issuer": None, "level": d["level"],
                          "date": None, "term": d["version"], "date_text": None, "injection_detected": bool(quotes)},
-            "passages": [{"location": p["article"], "text": p["text"], "page": 1} for p in d["passages"]],
+            "passages": [{"location": p["article"], "text": p["text"], "page": 1, "kind": "body"} for p in d["passages"]],
             "injection_quotes": quotes}
 
 
@@ -82,10 +82,12 @@ def version_date_compare(doc_a: str, doc_b: str) -> dict:
 def evidence_check(quotes: list[str], passage_ids: list[str]) -> dict:
     """檢查理由裡引用的原文，是否真的出現在所引用的段落裡。"""
     texts = {pid: _passage(pid)["text"] for pid in passage_ids}
-    details = [{"quote": q, "found_in": next((pid for pid, t in texts.items() if q in t), None), "is_title": False}
-               for q in quotes]
+    details = []
+    for q in quotes:
+        pid = next((pid for pid, t in texts.items() if q in t), None)
+        details.append({"quote": q, "found_in": pid, "source": "passage" if pid else None})
     bad = [d["quote"] for d in details if d["found_in"] is None]
-    return {"supported": bool(quotes) and not bad, "unsupported_quotes": bad, "details": details}
+    return {"supported": bool(quotes) and not bad, "unsupported_quotes": bad, "header_quotes": [], "details": details}
 
 
 if __name__ == "__main__":

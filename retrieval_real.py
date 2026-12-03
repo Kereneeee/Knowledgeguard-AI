@@ -129,8 +129,8 @@ def pick_topic_pairs(cands, pas_a, pas_b, doc_a, k=6):
     """Agent 端的挑選（Context Management）：passage_retrieval 給的是「所有該比的候選」，
     這裡用 _scores 重新排序，被檢查的那份（段落較少的）每段只留最相關的一組，再取前 k 組。
     cands：工具回傳的 pairs；pas_a、pas_b：doc_a、doc_b 的全部段落 [{location, text}]。
-    回傳 [(分數, pair)]，pair 的 a 一定是 doc_a 那邊。被檢查那份的每一段只要工具有給候選，就至少留一組（依分數排，最多 k 組）；
-    不相關的配對交給 Verification 判成一致，不在這裡用門檻砍掉（第 4 組的例外條款分數不高）。
+    回傳 [(分數, pair)]，pair 的 a 一定是 doc_a 那邊。被檢查那份每段最多一組，依分數取前 k 組（agents.py 傳 k=3）；
+    不另外用分數門檻砍掉，不相關的配對交給 Verification 判成一致。
     例外條款：某段挑到的配對沒有 context，但工具給它的候選裡有帶 context（同文件的特別規定）、而且對方那段還沒送，
     就再多送那一組（例如 S5 第二點 ↔ S4 第九章第二點），不然 TF-IDF 會選到字面較像的一般規定。補送的不佔 k 的名額。"""
     if not cands or not pas_a or not pas_b:

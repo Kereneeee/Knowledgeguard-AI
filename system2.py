@@ -2,7 +2,7 @@
   analyze(docs)              docs = [(檔名, bytes), ...]（2 份）→ 格式一（文件檢查）
   answer(question, profile)                                  → 格式二（學生問答）
 analyze 走完整的 MCP 流程（run_pipeline：kg_tools.server＋Gemini 判斷），需要環境變數 GEMINI_API_KEY。
-上傳的檔案先寫成暫存檔再把路徑交給 document_parser；檔名開頭有代號（S1_、R2_…）就沿用，沒有就由工具編 D1、D2。"""
+上傳的檔案先寫成暫存檔再把路徑交給 document_parser；代號一律由工具編 D1、D2…（不看檔名，免得「S1_…」蓋掉資料庫裡的參考文件 S1）。"""
 import asyncio, os, re, tempfile, unicodedata
 import run_pipeline
 from stub_data import DOCS
@@ -25,23 +25,19 @@ def analyze(docs):
         from kg_core import call_llm
         from verification_llm import LLMVerificationAgent
         with tempfile.TemporaryDirectory() as tmp:
-            ids, paths = [], {}
+            paths = {}
             for side, (name, data) in zip("ab", docs):
                 name = os.path.basename(_norm(name))
-                m = re.match(r"([A-Za-z]+\d+)_", name)
-                ids.append(m.group(1).upper() if m else None)
                 os.makedirs(os.path.join(tmp, side))         # 各放一個資料夾：檔名保持原樣（documents 的 file 欄位會用到）
                 paths[side] = os.path.join(tmp, side, name)
                 with open(paths[side], "wb") as f:
                     f.write(data)
-            if ids[0] and ids[0] == ids[1]:                 # 兩份代號一樣會在資料庫互相覆蓋，改由工具編號
-                ids = [None, None]
-            report, trace = asyncio.run(run_pipeline.run_all(None, {"D": (ids[0], ids[1], None, paths)},
-                                                             LLMVerificationAgent(call_llm)))
-        pk = run_pipeline.run_all.packets[0]
+            report, trace, packets = asyncio.run(run_pipeline.run_all(None, {"D": (None, None, None, paths)},
+                                                                      LLMVerificationAgent(call_llm)))
+        pk = packets[0]
         out = run_pipeline.to_output(pk, report, trace)
         for d in out["documents"]:                          # 沒有日期和學期 → 不能比新舊，提醒人工確認
-            if not d["date"] and not d["term"]:
+            if out["final_verdict"] and not d["date"] and not d["term"]:
                 out["final_verdict"]["warnings"].append(f"{d['doc_id']} 沒有日期，無法判斷新舊，建議人工確認")
         return out
     except Exception as e:                                   # 後端出錯一律回 status=error，網頁會顯示

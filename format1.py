@@ -44,7 +44,8 @@ def to_format1(pk, report, trace, case_id=None, status="ok", error=None):
           "authority_basis": best["authority_basis"] if best else None,
           "warnings": sorted({w for x in findings for w in x["warnings"]})}
     return {"case_id": case_id, "system": "system2", "status": status, "error": error,
-            "documents": documents(pk), "final_verdict": fv, "findings": findings, "trace": _trace(trace)}
+            "documents": documents(pk), "final_verdict": fv if status == "ok" else None,
+            "findings": findings, "trace": _trace(trace)}
 
 
 def to_format1_llm(pk, findings, trace, case_id=None, status="ok", error=None):
