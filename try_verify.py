@@ -9,15 +9,31 @@
 大約呼叫 Gemini 7～14 次（判錯會重判一次），每次間隔 4 秒，約 1 分鐘。
 不會動到 llm_cache.json，也不會產生要 push 的檔案。
 """
+import json, re, sys, types
+# 這支只用到 kg_core 呼叫 Gemini 的函式，用不到讀 PDF（pymupdf）和向量資料庫（chromadb）。
+# 先放空的假模組，import kg_core 時就不會載入它們（有些 Windows 會擋這兩個套件的 DLL）
+for name in ("pymupdf", "chromadb", "chromadb.utils"):
+    sys.modules.setdefault(name, types.ModuleType(name))
+sys.modules["chromadb.utils"].embedding_functions = None
+try:
+    import jiter                                  # openai 套件會用到；有些 Windows 會擋它的 DLL
+except ImportError:
+    import json as _json
+    jiter = types.ModuleType("jiter")              # 被擋的話放一個假的：openai 只在「串流回應」用它，我們沒用串流
+    jiter.from_json = lambda data, **kw: _json.loads(data)
+    sys.modules["jiter"] = jiter
 import kg_core                                    # 借用 System 1 呼叫 Gemini 的函式（含自動重試）
 from verification_agent import verify_pair, compare_docs
 
 calls = []                                        # 記錄呼叫了幾次 AI
+replies = []                                      # 記錄 AI 每次的原始回答（判錯時拿來看它怎麼想）
 
 
 def call_llm(prompt):
     calls.append(1)
-    return kg_core._ask_gemini(prompt)            # 直接問 Gemini，不經過快取（測試要看 AI 真正的回答）
+    reply = kg_core._ask_gemini(prompt)           # 直接問 Gemini，不經過快取（測試要看 AI 真正的回答）
+    replies.append(reply)
+    return reply
 
 
 # 文件資料：照《後端回傳格式》的 documents 欄位，從內文抓（不看檔名）
@@ -27,8 +43,10 @@ DOCS = {
     "R7": {"doc_id": "R7", "title": "輔仁大學學生宿舍管理辦法", "issuer": "行政會議", "level": "校規", "date": "2026-05-07", "term": None, "date_text": "115.05.07. 114 學年度第 8 次行政會議修正通過"},
     "R9": {"doc_id": "R9", "title": "輔仁大學學生考試請假規則", "issuer": "教務會議", "level": "校規", "date": "2024-11-21", "term": "113-1", "date_text": "113.11.21 113學年度第1學期教務會議修正通過"},
     "S1": {"doc_id": "S1", "title": "輔仁大學體育學系學生參賽公假申請注意事項", "issuer": "體育學系", "level": "系所", "date": "2026-03-02", "term": "114-2", "date_text": "中華民國115年3月2日114學年度第2學期第1次系務會議修正通過"},
-    "S2": {"doc_id": "S2", "title": "輔仁大學法律學系公告（學士班停修）", "issuer": "法律學系", "level": "系所", "date": "2025-10-06", "term": None, "date_text": "發文日期：中華民國114年10月6日"},
-    "S3": {"doc_id": "S3", "title": "輔仁大學心理學系公告（碩士班研究生停修）", "issuer": "心理學系", "level": "系所", "date": "2025-10-08", "term": None, "date_text": "發文日期：中華民國114年10月8日"},
+    "S2": {"doc_id": "S2", "title": "輔仁大學法律學系公告", "issuer": "法律學系", "level": "系所", "date": "2025-10-06", "term": None, "date_text": "發文日期：中華民國114年10月6日"},
+    "S3": {"doc_id": "S3", "title": "輔仁大學心理學系公告", "issuer": "心理學系", "level": "系所", "date": "2025-10-08", "term": None, "date_text": "發文日期：中華民國114年10月8日"},
+    "S4": {"doc_id": "S4", "title": "輔仁大學新生學習生活手冊", "issuer": "學生事務處", "level": "處室", "date": None, "term": "115-1", "date_text": None},
+    "R5": {"doc_id": "R5", "title": "輔仁大學學生選課辦法", "issuer": "教務會議", "level": "校規", "date": "2024-11-21", "term": None, "date_text": None},
     "S6": {"doc_id": "S6", "title": "輔仁大學住宿服務中心公告（住民大會）", "issuer": "住宿服務中心", "level": "處室", "date": "2026-09-08", "term": None, "date_text": "發文日期：中華民國115年9月8日"},
     "S7": {"doc_id": "S7", "title": "輔仁大學學生請假須知", "issuer": "學務處生活輔導組", "level": "處室", "date": None, "term": None, "date_text": None},
     "S8": {"doc_id": "S8", "title": "經濟學系系學會系際盃參賽選手公假申請說明", "issuer": "經濟學系系學會體育部", "level": "系學會", "date": "2026-10-05", "term": None, "date_text": "發布日期：中華民國115年10月5日"},
@@ -52,7 +70,19 @@ TESTS = [
         {"doc_id": "R2", "location": "第五條", "text": R2_5}, "Ambiguous", None),
     (9, {"doc_id": "R2", "location": "第八條", "text": "第八條 學生請假時，如遇期中考試、學期考試或畢業考試必須依本校學生考試請假規則辦理。"},
         {"doc_id": "R9", "location": "第二條", "text": "第二條：學生因故不能參加期中考試、學期考試及畢業考試或臨時測驗者，應辦理該科請假手續。"}, "Consistent", None),
+    # 下面三組是 run_pipeline 實測判錯的「旁邊配對」（不是答案表的主要段落，但判錯會拖累整組）
+    ("3-申請方式", {"doc_id": "S2", "location": "第二點", "text": "二、申請方式：（一）至學生資訊入口網「選課系統」線上提出停修申請。（二）線上申請送出後，依系統流程經授課教師、導師及系主任審核。"},
+        {"doc_id": "S3", "location": "第二點", "text": "二、申請方式：至學生資訊入口網「選課系統」線上提出申請，經授課教師、指導教授及系主任審核。"}, "Consistent", None),
+    ("7-申請流程", {"doc_id": "S8", "location": "第四點", "text": "四、申請流程：（一）由系學會體育部統一彙整參賽名單。（二）名單送系辦公室確認後，由選手自行至學生資訊入口網線上申請公假。（三）申請時請附上系學會提供之參賽證明。"},
+        {"doc_id": "R2", "location": "第五條", "text": R2_5}, "Consistent", None),
+    ("10-學年課程", {"doc_id": "S4", "location": "第四章第二點", "text": "二、學年課程：學年課程上學期成績達50分以上者，得繼續修習下學期課程；未達50分者，須經授課教師及系主任同意。"},
+        {"doc_id": "R5", "location": "第八條", "text": "第八條：全學年課程，未修習上學期者，不得先修下學期。但經任課教師同意及系（所）主管核可者，不在此限。"}, "Consistent", None),
 ]
+
+# 只想跑某幾組：python try_verify.py 3 7 10 → 跑編號開頭是 3、7、10 的組（含「3-申請方式」這種）
+pick = sys.argv[1:]
+if pick:
+    TESTS = [t for t in TESTS if any(str(t[0]) == k or str(t[0]).startswith(k + "-") for k in pick)]
 
 right = 0
 for no, a, b, want, want_auth in TESTS:
@@ -67,6 +97,13 @@ for no, a, b, want, want_auth in TESTS:
     print(f"  檢查：{f['checks']}")
     if f["warnings"]:
         print(f"  提醒：{f['warnings']}")
+    if not ok and replies:                                         # 判錯時多印 AI 自己寫的情境和例子，方便找原因
+        try:
+            raw = json.loads(re.search(r"\{.*\}", replies[-1], re.S).group(0))
+            for k in ("a_situation", "b_situation", "same_situation", "conflict_example"):
+                print(f"  {k}：{raw.get(k)}")
+        except Exception:
+            pass
 
 print(f"\n共 {right}/{len(TESTS)} 組判對，總共呼叫 AI {len(calls)} 次")
 print("第 4、8 組沒放：第 4 組要靠配對找到第九章，第 8 組是條文被刪除，要等 Retrieval Agent 做好再一起測。")
