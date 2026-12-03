@@ -195,6 +195,17 @@ def _anchor(parsed_a, parsed_b) -> str:
     return "a" if len(parsed_a["passages"]) <= len(parsed_b["passages"]) else "b"
 
 
+def identical_note(parsed_a: dict, parsed_b: dict):
+    """兩份文件的一般段落（位置＋原文，NFKC 去空白後）完全相同時回傳說明，否則 None。
+    例如同一份文件上傳兩次：逐條對齊會配到 0 組，要讓 Agent 知道原因是內容相同，不是沒找到"""
+    sig = lambda parsed: [(p["location"], norm(p["text"])) for p in body_passages(parsed["passages"])]
+    a, b = sig(parsed_a), sig(parsed_b)
+    if not a or a != b:
+        return None
+    return (f"{parsed_a['document']['doc_id']}、{parsed_b['document']['doc_id']} 的段落內容完全相同"
+            f"（{len(a)} 段，位置和原文都一樣），可能是同一份文件上傳了兩次")
+
+
 def retrieve(parsed_a: dict, parsed_b: dict, topic: str = None, ai_topics_a=None, ai_topics_b=None,
              per_passage: int = TOP_PER_PASSAGE, mode: str = "auto") -> dict:
     """parsed_a／parsed_b：Document Parser 的結果（{"document", "passages"}）
@@ -209,6 +220,7 @@ def retrieve(parsed_a: dict, parsed_b: dict, topic: str = None, ai_topics_a=None
     da, db = parsed_a["document"], parsed_b["document"]
     a, b = da["doc_id"], db["doc_id"]
     cmp = compare_docs(da, db)
+    same = identical_note(parsed_a, parsed_b)
     if mode == "article" or (mode == "auto" and cmp["same_title"]):
         # 舊版放左邊、新版放右邊，舊版有、新版沒有的條文＝已刪除
         old, new = (parsed_b, parsed_a) if cmp["newer"] == a else (parsed_a, parsed_b)
@@ -220,7 +232,7 @@ def retrieve(parsed_a: dict, parsed_b: dict, topic: str = None, ai_topics_a=None
         else:
             head = f"{a}、{b} 標題不同，依指定的 mode=article 逐條對齊（不同規定之間的「刪除／新增」不代表版本更新，需人工確認）"
         head += f"（{w} 較新）" if cmp["newer"] else "（無法判斷哪份較新，舊版／新版的方向只是暫定，刪除與新增需人工確認）"
-        return _add_context({"pairs": pairs, "unmatched": unmatched, "notes": [head] + notes}, parsed_a, parsed_b)
+        return _add_context({"pairs": pairs, "unmatched": unmatched, "notes": [head] + [same] * bool(same) + notes}, parsed_a, parsed_b)
     anchor = _anchor(parsed_a, parsed_b)
     ta, tb = title_topics(parsed_a), title_topics(parsed_b)
     ai_a, ai_b = ai_topics_a or {}, ai_topics_b or {}
@@ -233,7 +245,7 @@ def retrieve(parsed_a: dict, parsed_b: dict, topic: str = None, ai_topics_a=None
     if dropped:
         checked = a if anchor == "a" else b
         note += f"，另有 {dropped} 組主題重疊較少的沒有列入（{checked} 每段最多 {per_passage} 組）"
-    notes = [note]
+    notes = [note] + [same] * bool(same)
     for d, parsed, inh, ai, linked in ((a, parsed_a, ta, ai_a, la), (b, parsed_b, tb, ai_b, lb)):
         used = [p["location"] for p in parsed["passages"] if inh and p["location"] not in linked
                 and not passage_topics(p, ai.get(p["location"])) and passage_topics(p, inherited=inh)]

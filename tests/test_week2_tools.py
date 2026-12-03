@@ -217,7 +217,11 @@ def test_store_rules_roundtrip(P):
     rows = extract_rules("S1", [{"location": "第四點", "text": S1_P4}], call_llm=fake_llm(GOOD))
     store.save_rules(conn, rows)
     assert store.load_rules(conn, "S1")["第四點"] == rows[0]
-    store.save(conn, P["S1"])                                           # 重新解析：舊的拆解結果作廢
+    store.save(conn, P["S1"])                                           # 重新解析、內容完全相同：保留拆解結果
+    assert store.load_rules(conn, "S1")["第四點"] == rows[0]
+    changed = json.loads(json.dumps(P["S1"]))
+    changed["passages"][1]["text"] += "（修正）"
+    store.save(conn, changed)                                           # 內容變了：舊的拆解結果作廢
     assert store.load_rules(conn, "S1") == {}
 
 
@@ -685,3 +689,68 @@ def test_prompt_value_verbatim():
     llm = fake_llm(GOOD)
     extract_rules("S1", [{"location": "第四點", "text": S1_P4}], call_llm=llm)
     assert "value 要照原文用詞，不要縮寫" in llm.calls[0] and "檢附有關證明文件" in llm.calls[0]
+
+
+# ---------------- 網頁上傳：取號、壞檔、同一份文件上傳兩次 ----------------
+def test_save_new_assigns_ids(P):
+    conn = store.connect(":memory:")
+    store.save(conn, P["S1"])
+    a = json.loads(json.dumps(P["S1"])); a["document"]["doc_id"] = None
+    b = json.loads(json.dumps(P["R2"])); b["document"]["doc_id"] = None
+    assert store.save_new(conn, a) == "D1" and a["document"]["doc_id"] == "D1"
+    assert store.save_new(conn, b) == "D2"
+    assert store.load(conn, "D2")["document"]["title"] == P["R2"]["document"]["title"]
+    assert store.load(conn, "S1")["document"]["doc_id"] == "S1"          # 有代號的文件不受影響
+
+
+def test_save_new_two_processes_no_collision(tmp_path):
+    # 兩個程式（兩個 MCP Server）同時各存 15 份沒有代號的文件：號碼不能重複、不能互相覆蓋
+    import subprocess, textwrap
+    db, go = str(tmp_path / "t.sqlite"), str(tmp_path / "go")
+    code = textwrap.dedent(f"""
+        import os, sys, time
+        sys.path.insert(0, {ROOT!r})
+        from kg_tools import store
+        conn = store.connect({db!r})
+        while not os.path.exists({go!r}):
+            time.sleep(0.01)
+        for i in range(15):
+            doc = {{"doc_id": None, "file": sys.argv[1] + str(i), "title": "t", "issuer": None, "level": None, "date": None,
+                    "term": None, "date_text": None, "injection_detected": False}}
+            store.save_new(conn, {{"document": doc, "passages": [{{"location": "第一條", "text": sys.argv[1] + str(i),
+                                                                  "page": 1, "kind": "body"}}]}})
+    """)
+    procs = [subprocess.Popen([sys.executable, "-c", code, n]) for n in ("甲", "乙")]
+    open(go, "w").close()
+    assert [p.wait(timeout=120) for p in procs] == [0, 0]
+    conn = store.connect(db)
+    rows = conn.execute("SELECT doc_id, file FROM documents").fetchall()
+    assert len(rows) == 30 and sorted(int(d[1:]) for d, _ in rows) == list(range(1, 31))
+    for d, f in rows:                                                   # 每個號碼的段落就是那份文件自己的
+        assert store.load(conn, d)["passages"][0]["text"] == f
+
+
+def test_broken_file_message(tmp_path):
+    for name in ("壞掉.pdf", "壞掉.docx"):
+        with pytest.raises(ValueError) as e:
+            parse_document(b"not a real file", filename=name)
+        assert str(e.value) == f"無法開啟「{name}」，可能不是 {name[-4:].upper().lstrip('.')} 檔或檔案已損壞"
+    p = tmp_path / "sub" / "壞掉.pdf"
+    p.parent.mkdir(); p.write_bytes(b"not a pdf")
+    with pytest.raises(ValueError) as e:
+        parse_document(str(p))
+    assert "無法開啟「壞掉.pdf」" in str(e.value) and str(tmp_path) not in str(e.value)   # 不帶暫存路徑
+
+
+def test_identical_documents_note(P):
+    a = P["S1"]
+    b = json.loads(json.dumps(a)); b["document"]["doc_id"] = "D9"
+    for mode in ("auto", "topic", "article"):
+        r = retrieve(a, b, mode=mode)
+        assert list(r) == ["pairs", "unmatched", "notes"]
+        assert any("段落內容完全相同（9 段，位置和原文都一樣），可能是同一份文件上傳了兩次" in n for n in r["notes"]), mode
+    assert retrieve(a, b)["pairs"] == []                                  # 逐條對齊：完全相同的條文本來就不送判斷
+    # 只差一段就不算相同；不同文件也不會有這句
+    b["passages"][2]["text"] += "（修正）"
+    assert not any("完全相同（" in n for n in retrieve(a, b)["notes"])
+    assert not any("完全相同（" in n for n in retrieve(P["R3"], P["R5"])["notes"])
