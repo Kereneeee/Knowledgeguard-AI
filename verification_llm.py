@@ -25,7 +25,10 @@ class LLMVerificationAgent(VerificationAgent):
         if not pk.matches:
             pk.need = "找不到講同一件事的段落"
             return
-        docs = {d: pk.docs[d] for d in (pk.doc_a, pk.doc_b)}
+        docs = {d: dict(pk.docs[d]) for d in (pk.doc_a, pk.doc_b)}   # 複製一份，補文件開頭時不會改到 pk.docs
+        for d in docs:                              # 補上「文件開頭」（系所名稱、主旨），判適用範圍不同時要用
+            if "header" not in docs[d]:
+                docs[d]["header"] = await self._header(tc, d)
         for a, b in pk.matches:
             f = await asyncio.to_thread(self.va.verify_pair, self._pair(pk, a, b), docs, self.call_llm, cmp)
             f["topic"] = f.get("topic") or pk.match_info.get((a, b), {}).get("topic")
@@ -36,16 +39,31 @@ class LLMVerificationAgent(VerificationAgent):
         if all(f["result"] == "Insufficient" for f in pk.findings):
             pk.need = "每一組段落都證據不足"
 
+    async def _header(self, tc, doc_id):
+        """向 document_parser 拿這份文件的「文件開頭」（kind == "header" 那段）；拿不到就回空字串"""
+        try:
+            parsed = await tc.call(self.name, "document_parser", doc_id=doc_id)
+        except Exception:
+            return ""
+        head = next((p for p in parsed.get("passages", []) if p.get("kind") == "header"), None)
+        return head["text"] if head else ""
+
     async def _evidence(self, tc, f, a, b, pk):
-        """再用 MCP 的 evidence_check 檢查一次理由的引用；找不到、或拿標題當引用，就降成證據不足。
+        """再用 MCP 的 evidence_check 檢查一次理由的引用；找不到、或判一致以外的結果卻引文件開頭，就降成證據不足。
         引用 context（特別規定）裡的句子也算原文，所以 context 的段落也一起給。"""
         if f["result"] == "Insufficient" or not f.get("evidence_quotes"):
             return
         ids = [a, b] + [f"{split_pid(p)[0]}:{c['location']}" for p in (a, b) for c in pk.context.get(p, [])]
         chk = await tc.call(self.name, "evidence_check", quotes=f["evidence_quotes"], passage_ids=list(dict.fromkeys(ids)))
-        if chk["supported"]:
-            return
-        bad = "、".join(f"「{q}」" for q in chk.get("unsupported_quotes", []))
-        f["warnings"] = f.get("warnings", []) + [f"Evidence Check 找不到引用的原文 {bad}，原本判 {f['result']}，改為證據不足，需人工確認"]
+        header_q = chk.get("header_quotes") or []    # 只在「文件開頭」找到的句子（標題、主旨…）
+        if chk["supported"] is not False and (not header_q or f["result"] == "Consistent"):
+            return                                   # 都找得到；引文件開頭只用在判「適用範圍不同」→ 接受
+        if chk["supported"] is False:
+            bad = "、".join(f"「{q}」" for q in chk.get("unsupported_quotes", []))
+            why = f"Evidence Check 找不到引用的原文 {bad}"
+        else:                                        # 判矛盾、過期等，卻拿文件開頭當證據
+            bad = "、".join(f"「{q}」" for q in header_q)
+            why = f"引用 {bad} 只在文件開頭（標題、主旨），只能用來說明適用範圍不同，不能當 {f['result']} 的證據"
+        f["warnings"] = f.get("warnings", []) + [f"{why}，原本判 {f['result']}，改為證據不足，需人工確認"]
         f["result"], f["authoritative"], f["authority_basis"] = "Insufficient", None, None
         f.setdefault("checks", {})["evidence_cited"] = False
