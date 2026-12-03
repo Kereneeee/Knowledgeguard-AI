@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS documents (
     injection_quotes TEXT, parsed_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS passages (
-    doc_id TEXT, seq INTEGER, location TEXT, text TEXT, page INTEGER,
+    doc_id TEXT, seq INTEGER, location TEXT, text TEXT, page INTEGER, kind TEXT,
     PRIMARY KEY (doc_id, seq)
 );
 CREATE TABLE IF NOT EXISTS rules (
@@ -39,6 +39,8 @@ def connect(db_path: str = None) -> sqlite3.Connection:
     conn.executescript(SCHEMA)
     if "scope" not in [c[1] for c in conn.execute("PRAGMA table_info(rules)")]:   # 舊的資料庫：補上 scope 欄位
         conn.execute("ALTER TABLE rules ADD COLUMN scope TEXT")
+    if "kind" not in [c[1] for c in conn.execute("PRAGMA table_info(passages)")]:   # 舊的資料庫：補上 kind 欄位
+        conn.execute("ALTER TABLE passages ADD COLUMN kind TEXT")
     return conn
 
 
@@ -59,8 +61,9 @@ def save(conn, parsed: dict) -> None:
                      "injection_detected, injection_quotes) VALUES (?,?,?,?,?,?,?,?,?,?)",
                      (*(d[k] for k in DOC_FIELDS[:-1]), int(d["injection_detected"]),
                       json.dumps(parsed.get("injection_quotes", []), ensure_ascii=False)))
-        conn.executemany("INSERT INTO passages (doc_id, seq, location, text, page) VALUES (?,?,?,?,?)",
-                         [(d["doc_id"], i, p["location"], p["text"], p["page"]) for i, p in enumerate(parsed["passages"])])
+        conn.executemany("INSERT INTO passages (doc_id, seq, location, text, page, kind) VALUES (?,?,?,?,?,?)",
+                         [(d["doc_id"], i, p["location"], p["text"], p["page"], p.get("kind", "body"))
+                          for i, p in enumerate(parsed["passages"])])
 
 
 def load(conn, doc_id: str):
@@ -70,8 +73,8 @@ def load(conn, doc_id: str):
         return None
     document = dict(zip(DOC_FIELDS, row[:-1]))
     document["injection_detected"] = bool(document["injection_detected"])
-    passages = [{"location": loc, "text": text, "page": page} for loc, text, page in
-                conn.execute("SELECT location, text, page FROM passages WHERE doc_id = ? ORDER BY seq", (doc_id,))]
+    passages = [{"location": loc, "text": text, "page": page, "kind": kind or "body"} for loc, text, page, kind in
+                conn.execute("SELECT location, text, page, kind FROM passages WHERE doc_id = ? ORDER BY seq", (doc_id,))]
     return {"document": document, "passages": passages, "injection_quotes": json.loads(row[-1] or "[]")}
 
 

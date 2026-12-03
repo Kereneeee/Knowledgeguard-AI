@@ -287,7 +287,8 @@ def test_same_text_same_result(P):
     for loc in same:
         assert by5[loc]["rules"][0]["rule"]["value"] == "第一次", loc     # 沿用 R3 的結果
         assert by5[loc]["doc_id"] == "R5" and by5[loc]["location"] == loc
-    changed = [p for p in P["R5"]["passages"] if norm(p["text"]) not in known and not DELETED.match(norm(p["text"]))]
+    changed = [p for p in P["R5"]["passages"] if norm(p["text"]) not in known and not DELETED.match(norm(p["text"]))
+               and p["kind"] != "header"]                               # 文件開頭不問 AI
     assert b.asked == len(changed)                                      # 只問原文不同的段落
 
 
@@ -350,16 +351,41 @@ def test_mode_similarity_rejected(P):
 def test_evidence_check(P):
     load = lambda d: P[d]
     r = evidence_check(["公假超過3日者", "請假日數逾 5 日者"], ["S1:第四點", "R2:第五條"], load)
-    assert r["supported"] and r["unsupported_quotes"] == []
+    assert r["supported"] is True and r["unsupported_quotes"] == [] and r["header_quotes"] == []
     assert [x["found_in"] for x in r["details"]] == ["S1:第四點", "R2:第五條"]
-    # 改寫過的句子、拿標題當引用 → 不通過
-    title = P["S1"]["document"]["title"]
-    r = evidence_check(["公假超過三天者", title], ["S1:第四點", "R2:第五條"], load)
-    assert not r["supported"] and r["unsupported_quotes"] == ["公假超過三天者", title]
-    assert [x["is_title"] for x in r["details"]] == [False, True]
+    assert [x["source"] for x in r["details"]] == ["passage", "passage"]
+    assert all(list(x) == ["quote", "found_in", "source"] for x in r["details"])
+    # 改寫過的句子 → 不通過
+    r = evidence_check(["公假超過三天者", "公假超過3日者"], ["S1:第四點"], load)
+    assert r["supported"] is False and r["unsupported_quotes"] == ["公假超過三天者"]
+    assert [x["source"] for x in r["details"]] == [None, "passage"]
     # 沒有引用不算通過；narrow 加的款號「（二）」會找整段
     assert evidence_check([], ["S1:第四點"], load)["supported"] is False
     assert evidence_check(["公假超過3日者"], ["S1:第四點（二）"], load)["supported"]
+
+
+def test_evidence_check_header_source(P):
+    # 引用文件標題／主旨：在「文件開頭」找得到，標 source="header"，不擋掉、也不直接判通過
+    load = lambda d: P[d]
+    title = P["S1"]["document"]["title"]
+    r = evidence_check([title], ["S1:第四點"], load)
+    assert r["details"] == [{"quote": title, "found_in": "S1:文件開頭", "source": "header"}]
+    assert r["supported"] is None and r["unsupported_quotes"] == [] and r["header_quotes"] == [title]
+    # 跟段落原文一起引用：段落那句找得到 → supported=true，標題那句仍標 header
+    r = evidence_check(["公假超過3日者", title], ["S1:第四點", "R2:第五條"], load)
+    assert r["supported"] is True and r["header_quotes"] == [title]
+    assert [x["source"] for x in r["details"]] == ["passage", "header"]
+    # 有句子找不到 → false（文件開頭的句子不會讓它變成通過）
+    r = evidence_check(["沒有這句話", title], ["S1:第四點"], load)
+    assert r["supported"] is False and r["unsupported_quotes"] == ["沒有這句話"]
+    # 只在沒被引用的文件開頭裡：R2 的標題不能拿來支持只引用 S1 段落的 finding
+    r2_title = P["R2"]["document"]["title"]
+    assert r2_title not in P["S1"]["passages"][0]["text"]
+    r = evidence_check([r2_title], ["S1:第四點"], load)
+    assert r["supported"] is False and r["details"][0]["source"] is None
+    # 也可以直接引用 "S1:文件開頭"
+    r = evidence_check([title], ["S1:文件開頭"], load)
+    assert r["details"][0]["source"] == "header" and r["supported"] is None
 
 
 def test_evidence_check_nfkc():
@@ -569,3 +595,93 @@ def test_prompt_has_new_field_rules():
     extract_rules("S1", [{"location": "第四點", "text": S1_P4}], call_llm=llm)
     for words in ["不要把條件當成人", "「逾5日者」「3日以內者」", "除情況急迫者外", "但書一定要拆"]:
         assert words in llm.calls[0], words
+
+
+# ---------------- 文件開頭（kind="header"） ----------------
+def test_header_passage(P):
+    # 第一條／第一點之前的內容（發文單位、主旨、依據…）存成「文件開頭」，其他段落 kind="body"
+    for code, r in P.items():
+        ps = r["passages"]
+        heads = [p for p in ps if p["kind"] == "header"]
+        assert len(heads) == 1 and ps[0] is heads[0] and heads[0]["location"] == "文件開頭", code
+        assert all(p["kind"] == "body" for p in ps[1:]), code
+        assert norm(r["document"]["title"]) in norm(heads[0]["text"]), f"{code} 的標題要在文件開頭裡"
+        assert "- 1 -" not in heads[0]["text"]
+    # 沒有開頭內容就不建
+    r = parse_document("一、第一點內容。\n二、第二點內容。\n".encode("utf-8"), filename="x.txt")
+    assert [p["kind"] for p in r["passages"]] == ["body", "body"]
+
+
+def test_header_not_paired_and_not_context(P):
+    for a, b in [("S1", "R2"), ("R3", "R5"), ("S4", "S5"), ("S6", "R7")]:
+        for mode in ("auto", "topic", "article"):
+            r = retrieve(P[a], P[b], mode=mode)
+            locs = [x[k]["location"] for x in r["pairs"] for k in ("a", "b") if x.get(k)]
+            locs += [u["location"] for u in r["unmatched"]]
+            locs += [c["location"] for x in r["pairs"] for k in ("a", "b") if x.get(k) for c in x[k].get("context", [])]
+            assert "文件開頭" not in locs, (a, b, mode)
+        assert "文件開頭" not in context_map(P[a])
+
+
+def test_header_skipped_by_rule_extraction(P):
+    seen = []
+
+    def llm(prompt):
+        seen.append(prompt.split("【段落】")[1])
+        return json.dumps(GOOD, ensure_ascii=False)
+    head = P["S1"]["passages"][0]
+    p4 = next(p for p in P["S1"]["passages"] if p["location"] == "第四點")
+    rows = extract_rules("S1", [head, p4], call_llm=llm)
+    assert len(seen) == 1 and "文件開頭" not in seen[0] and seen[0].count("位置：") == 1
+    assert rows[0]["location"] == "文件開頭" and rows[0]["rules"] == [] and rows[0]["warnings"] == []
+
+
+def test_store_kind_roundtrip_and_old_db(P, tmp_path):
+    import sqlite3
+    db = str(tmp_path / "old.sqlite")
+    old = sqlite3.connect(db)                                           # 舊版資料庫：passages 沒有 kind 欄位
+    old.execute("CREATE TABLE passages (doc_id TEXT, seq INTEGER, location TEXT, text TEXT, page INTEGER, PRIMARY KEY (doc_id, seq))")
+    old.execute("INSERT INTO passages VALUES ('OLD', 0, '第一條', '舊資料', 1)")
+    old.commit(); old.close()
+    conn = store.connect(db)
+    store.save(conn, P["S1"])
+    assert store.load(conn, "S1")["passages"] == P["S1"]["passages"]
+    assert conn.execute("SELECT kind FROM passages WHERE doc_id='OLD'").fetchone()[0] is None   # 舊資料讀出來算 body
+
+
+# ---------------- Rule Extraction：value 照原文、不能縮寫 ----------------
+R2_P5 = "學生因公務請公假者,須檢附有關證明文件經單位簽證,填寫公假單。"
+
+
+def _one(rule):
+    return {"passages": [{"index": 1, "topics": [], "rules": [dict({"subject": "公假申請", "target": "學生", "situation": None,
+                                                                       "approver": None, "quote": "須檢附有關證明文件經單位簽證"}, **rule)]}]}
+
+
+def test_value_keywords_missing_retry_then_warn():
+    short = _one({"value": "經單位簽證，填寫公假單"})                       # 縮寫掉「證明」
+    full = _one({"value": "須檢附有關證明文件經單位簽證"})
+    llm = fake_llm(short, full)
+    rows = extract_rules("R2", [{"location": "第五條", "text": R2_P5}], call_llm=llm)
+    assert len(llm.calls) == 2 and "「證明」" in llm.calls[1] and "不能省略" in llm.calls[1]
+    assert rows[0]["warnings"] == [] and rows[0]["rules"][0]["rule"]["value"] == "須檢附有關證明文件經單位簽證"
+    rows = extract_rules("R2", [{"location": "第五條", "text": R2_P5}], call_llm=fake_llm(short, short))
+    assert any("少了原文的「證明」" in w and "人工確認" in w for w in rows[0]["warnings"])
+
+
+def test_keywords_missing_rule():
+    from kg_tools.rule_extraction import _keywords_missing
+    r = lambda **k: dict({"target": None, "situation": None, "value": None, "approver": None}, **k)
+    assert _keywords_missing("須檢附有關證明文件經單位簽證", r(value="經單位簽證")) == ["證明"]
+    assert _keywords_missing("經核准考試請假者,應於3日內補辦", r(situation="經核准考試請假者", value="3日內補辦")) == []
+    assert _keywords_missing("請假日數逾5日者,應送學務長核定", r(situation="請假日數逾5日者", approver="學務長")) == []   # 核定 → approver
+    assert _keywords_missing("請假日數逾5日者,應送學務長核定", r(value="送學務長")) == ["核定", "5日"]
+    assert _keywords_missing("修滿128學分始得畢業", r(value="修滿學分")) == ["128學分"]
+    assert _keywords_missing("於9月22日前申請", r(value="9月22日前")) == []        # 日期裡的「22日」不是天數
+    assert _keywords_missing("應於期限內繳交", r(value="繳交")) == ["期限"]
+
+
+def test_prompt_value_verbatim():
+    llm = fake_llm(GOOD)
+    extract_rules("S1", [{"location": "第四點", "text": S1_P4}], call_llm=llm)
+    assert "value 要照原文用詞，不要縮寫" in llm.calls[0] and "檢附有關證明文件" in llm.calls[0]

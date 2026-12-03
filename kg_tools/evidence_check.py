@@ -9,12 +9,15 @@ KnowledgeGuard AI — Evidence Check（MCP 工具 5／5，耘卉）
                Agent 只送其中一款時會寫成 "S1:第四點（二）"，會對回「第四點」整段來找
 比對前兩邊都先做 norm()（NFKC＋去空白，跟 verification_agent.check_finding 一樣），
 所以 R2「年」「度」的編碼差異、PDF 換行造成的空白都不會誤判。
-引用的是文件標題（不是段落原文）算不通過，並標 is_title（第 3 組實測 AI 會拿標題當引用）。
+比對範圍：引用的段落，加上同一份文件的「文件開頭」（Document Parser 的 kind="header"：發文單位、主旨、依據；
+文件標題就在這裡）。引自文件開頭的句子只標記來源 source="header"，不判定通過或不通過，交給 Verification 的規則決定。
 
 回傳：
-  {"supported": 全部都找得到,
+  {"supported": true＝每句都找得到（引自文件開頭的不算失敗）／false＝有句子找不到或沒有引用／
+                null＝每句都只在文件開頭找到（不判定，交給 Verification）,
    "unsupported_quotes": [找不到的句子],
-   "details": [{"quote", "found_in": passage_id 或 null, "is_title": bool}]}
+   "header_quotes": [只在文件開頭找到的句子],
+   "details": [{"quote", "found_in": passage_id 或 null, "source": "passage" | "header" | null}]}
 """
 import re
 
@@ -41,7 +44,7 @@ def evidence_check(quotes: list, passage_ids: list, load) -> dict:
     """load(doc_id) → Document Parser 的結果（{"document", "passages"}），找不到要丟 ValueError"""
     if not passage_ids:
         raise ValueError("passage_ids 不能是空的：要告訴我引用的是哪些段落")
-    texts, titles, missing = [], [], []
+    cited, headers, missing, docs = [], [], [], []
     for pid in passage_ids:
         doc_id, location = split_passage_id(pid)
         parsed = load(doc_id)
@@ -49,17 +52,31 @@ def evidence_check(quotes: list, passage_ids: list, load) -> dict:
         if p is None:
             missing.append(pid)
             continue
-        texts.append((pid, norm(p["text"])))
-        titles.append(norm(parsed["document"].get("title")))
+        cited.append((pid, norm(p["text"]), "header" if p.get("kind") == "header" else "passage"))
+        if doc_id not in docs:
+            docs.append(doc_id)
+            head = next((x for x in parsed["passages"] if x.get("kind") == "header"), None)
+            if head is not None:
+                headers.append((f"{doc_id}:{head['location']}", norm(head["text"])))
     if missing:
         raise ValueError(f"找不到這些段落：{missing}（位置要跟 document_parser 回傳的 location 一樣）")
 
-    details, bad = [], []
+    details, bad, from_header = [], [], []
     for q in quotes:
         nq = norm(q)
-        found = next((pid for pid, t in texts if nq and nq in t), None)
-        is_title = found is None and bool(nq) and any(t and (nq in t or t in nq) for t in titles)
-        details.append({"quote": q, "found_in": found, "is_title": is_title})
-        if found is None:
+        hit = next(((pid, src) for pid, t, src in cited if nq and nq in t), None)
+        if hit is None:                                         # 引用的段落裡沒有 → 再找同一份文件的「文件開頭」
+            hit = next(((pid, "header") for pid, t in headers if nq and nq in t), None)
+        found_in, source = hit or (None, None)
+        details.append({"quote": q, "found_in": found_in, "source": source})
+        if source is None:
             bad.append(q)
-    return {"supported": bool(quotes) and not bad, "unsupported_quotes": bad, "details": details}
+        elif source == "header":
+            from_header.append(q)
+    if bad or not quotes:
+        supported = False
+    elif len(from_header) == len(quotes):
+        supported = None                                        # 全部引自文件開頭：不判定，交給 Verification 的規則
+    else:
+        supported = True
+    return {"supported": supported, "unsupported_quotes": bad, "header_quotes": from_header, "details": details}
