@@ -41,7 +41,15 @@ def analyze(docs):
                 out["final_verdict"]["warnings"].append(f"{d['doc_id']} 沒有日期，無法判斷新舊，建議人工確認")
         return out
     except Exception as e:                                   # 後端出錯一律回 status=error，網頁會顯示
-        return _err(f"{type(e).__name__}: {e}")
+        return _err(_why(e))
+
+
+def _why(e):
+    """把錯誤寫成看得懂的一句話。MCP 連線出錯時會包成 ExceptionGroup（只寫「1 sub-exception」），
+    要拆開才看得到真正的原因，例如工具伺服器啟動失敗、某個套件被擋。"""
+    while hasattr(e, "exceptions") and e.exceptions:         # ExceptionGroup 可能一層包一層
+        e = e.exceptions[0]
+    return f"{type(e).__name__}: {e}"
 
 
 # 答案會因「系所、入學學年度」不同的題目關鍵字（修業規則每系每年度各有一份，同時有效）

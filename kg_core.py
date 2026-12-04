@@ -21,8 +21,18 @@ import json
 import time
 
 import pymupdf as fitz  # PyMuPDF
-import chromadb
-from chromadb.utils import embedding_functions
+
+# openai 套件會載入 jiter（加快 JSON 解析的小工具）。有些 Windows 會擋它的 DLL，整個後端就跑不起來。
+# 被擋時放一個用內建 json 的替代品：openai 只在「串流回應」用到它，我們沒有用串流，結果不受影響。
+try:
+    import jiter  # noqa: F401
+except ImportError:
+    import types as _types
+    _jiter = _types.ModuleType("jiter")
+    _jiter.from_json = lambda data, **kw: json.loads(data)
+    sys.modules["jiter"] = _jiter
+# chromadb（向量資料庫）只有 System 1 的 build_index 用到，改成用到時才載入：
+# System 2 只借用這裡的 call_llm，這樣就不會因為 chromadb 底下的 grpc 被 Windows 擋而整個跑不起來
 
 # ---------- 可調參數 ----------
 EMBED_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"  # 支援中文；在自己電腦跑，免費
@@ -81,6 +91,8 @@ _ef = None
 
 def build_index(docs: list[tuple[str, bytes]]):
     global _ef
+    import chromadb                                   # 用到才載入（見檔案開頭的說明）
+    from chromadb.utils import embedding_functions
     client = chromadb.Client()  # 存在記憶體，每次重來；Demo 夠用
     if _ef is None:  # 模型只載入一次，跑多組測試比較快
         _ef = embedding_functions.SentenceTransformerEmbeddingFunction(model_name=EMBED_MODEL)

@@ -6,8 +6,9 @@ KnowledgeGuard AI — System 2 前端（第一版，先用假資料）
 
 四個分頁：文件檢查、學生問答、文件庫、判斷過程
 資料來源：
-    DATA_MODE = "mock"     → 讀 mock_data 資料夾裡的假資料（照「後端回傳格式」寫的）
-    DATA_MODE = "backend"  → 呼叫後端 system2.py 的兩個函式（後端做好之後再切換）：
+    DATA_MODE 管文件檢查、QA_MODE 管學生問答和小幫手，兩個可以分開切換：
+    "mock"     → 讀 mock_data 資料夾裡的假資料（照「後端回傳格式」寫的）
+    "backend"  → 呼叫後端 system2.py 的兩個函式（後端做好之後再切換）：
         system2.analyze(docs: list[tuple[檔名, bytes]]) -> dict   回傳格式一（文件檢查）
         system2.answer(question: str, profile: dict) -> dict      回傳格式二（學生問答）
             profile = {"department": "企業管理學系" 或 None, "entry_year": "113" 或 None}
@@ -20,11 +21,15 @@ import difflib  # 示範模式找題庫裡最像的題目
 import glob   # 找出 mock_data 裡有哪些假資料檔
 import html   # 把文字裡的 < > & 轉成安全的寫法，避免文件內容被當成網頁程式碼
 import json   # 讀 json 格式的假資料
+import datetime  # 算現在是幾學年度（小幫手幫學生帶入年級）
 import os     # 組合檔案路徑
+import re     # 找題目裡的年級、學分數
+import unicodedata  # 全形、半形字統一（對上傳檔名用）
 
 import streamlit as st  # 網頁框架
 
-DATA_MODE = "mock"        # 後端做好之後改成 "backend"
+DATA_MODE = "mock"        # 文件檢查（＋文件庫）：後端做好之後改成 "backend"
+QA_MODE = "mock"          # 學生問答（＋右下角小幫手）：system2.answer 還沒接上真檢索，先維持 "mock"；接好再改成 "backend"
 MOCK_DIR = "mock_data"    # 假資料放的資料夾
 
 st.set_page_config(page_title="KnowledgeGuard AI", page_icon=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "favicon.png"), layout="wide",
@@ -263,6 +268,7 @@ section[data-testid="stSidebar"] [class*="st-key-nav_"] button > div{ justify-co
 [class*="st-key-askbox_"]{ background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:10px 14px; }
 [class*="st-key-askbox_"] [data-testid="stWidgetLabel"] p{ font-size:13px !important; color:var(--muted) !important; }
 .bot-hint{ font-size:13.5px; color:var(--faint); margin:2px 0 -6px; }
+.bot-tip{ color:#8A5A00; background:#FFF7E6; border:1px solid #F3D9A4; border-radius:8px; padding:6px 10px; margin:2px 0 2px; line-height:1.5; }   /* 提醒改成自己情況的黃色小框 */
 /* 小幫手裡的預設問題：像小標籤一樣，點了就直接問 */
 [class*="st-key-botq_"] button{ border-radius:999px !important; border:1px solid #D5E0EC !important; background:var(--brand-soft) !important;
   padding:3px 12px !important; min-height:0 !important; }
@@ -353,7 +359,7 @@ def mock_cohort_answer(item: dict, profile: dict) -> dict:
 
 
 def ask_question(question: str, profile: dict) -> dict | None:
-    if DATA_MODE == "backend":
+    if QA_MODE == "backend":
         import system2
         return system2.answer(question, profile=profile)
     item = next((q for q in load_mock_cohort() if q["question"] == question), None)
@@ -396,7 +402,7 @@ def show(html_text: str):
 
 def show_status_error(data: dict) -> bool:
     if data.get("status") == "error":                        # 後端回傳錯誤時，顯示原因，不要讓網頁當掉
-        show(note(f"後端出錯：{esc(data.get('error'))}。請稍後再試，或確認 API key 與額度。", "red", ICON_ALERT))
+        show(note(f"檢查沒有完成：{esc(data.get('error'))}", "red", ICON_ALERT))   # 例如壞掉的 PDF、沒設 API key；後端的訊息已經寫了原因
         return True
     return False
 
@@ -407,8 +413,10 @@ DOC_DIR = "docs"   # 示範模式從這裡找原始 PDF（repo 裡的 docs 資�
 
 def find_pdf(file_name: str) -> bytes | None:
     uploaded = st.session_state.get("uploaded", {})
-    if file_name in uploaded:                                   # 使用者剛上傳的檔案
-        return uploaded[file_name]
+    nfkc = lambda n: unicodedata.normalize("NFKC", n or "")      # 後端會把檔名的全形字轉半形（NFKC），比對前兩邊都轉
+    for name, data in uploaded.items():                         # 使用者剛上傳的檔案
+        if nfkc(name) == nfkc(file_name):
+            return data
     hits = glob.glob(os.path.join(DOC_DIR, "**", glob.escape(file_name)), recursive=True)  # docs 裡同名的檔案
     if hits:
         with open(hits[0], "rb") as f:
@@ -564,6 +572,8 @@ def render_check_result(data: dict):
 
     findings = data.get("findings", [])
     if not findings:
+        if "內容相同" in (fv.get("summary") or ""):                # 同一份文件上傳兩次：上面的摘要已經說明了，不用再顯示「找不到段落」
+            return
         show(note("沒有找到需要比對的段落：兩份文件可能主題不同，或沒有可以比對的條文。", "info", ICON_INFO))
         return
     counts = "".join(pill(k) + f'<span>{n}</span>' for k in LABEL
@@ -600,19 +610,77 @@ def render_finding(f: dict, docs: dict, n: int):
 # ---------- 4. 分頁二：學生問答（聊天介面） ----------
 def find_answer(question: str):
     profile = st.session_state["profile"]
-    if DATA_MODE == "backend":
+    if QA_MODE == "backend":
         return ask_question(question, profile), None
     bank = [q["question"] for q in load_mock_cohort()] + [q["question"] for q in load_mock_qa()]
     if question in bank:
         return ask_question(question, profile), None
     close = difflib.get_close_matches(question, bank, n=1, cutoff=0.35)  # 示範模式：找題庫裡最像的題目
-    return (ask_question(close[0], profile), close[0]) if close else (None, None)
+    if not close:
+        return None, None
+    data = ask_question(close[0], profile)
+    adapted = adapt_numbers(question, close[0], data)            # 學生改了年級、學分數、天數 → 照同一條規定重算
+    return (adapted, None) if adapted else (data, close[0])
+
+
+def adapt_numbers(question: str, matched: str, data: dict | None) -> dict | None:
+    """示範模式：題庫裡有三題帶數字的題目（停修學分、公假天數、幾年級最少修幾學分）。
+    學生把數字改掉時，照同一條規定用學生的數字重算答案；不是這三題、或讀不到數字就回傳 None（照原本的做法）。"""
+    if not data or data.get("status") != "ok":
+        return None
+    d = json.loads(json.dumps(data, ensure_ascii=False))        # 複製一份，不要改到快取的假資料
+    d["question"], d["adapted"] = question, True
+    if "停修" in matched:                                        # R5 第十五條：停修後不得少於 9 學分
+        now = re.search(r"修\s*(\d+)\s*學分", question)
+        drop = re.search(r"停修[^\d]*(\d+)\s*學分", question)
+        if not (now and drop):
+            return None
+        now, drop = int(now.group(1)), int(drop.group(1))
+        left = now - drop
+        if left >= 9:
+            d["answer"] = (f"可以。選課辦法（R5）第十五條規定，學士班學生停修後修習學分總數不得少於 9 學分；停修課程的學分不計入當學期修習學分（第十六條）。"
+                           f"{now} 學分停修 {drop} 學分後還有 {left} 學分，沒有低於下限。另外停修每學期以一科為限，最晚要在學期考試開始前一個月提出。")
+            d["next_steps"] = [{"step": "在學期考試開始前一個月內提出停修申請", "who": "學生本人", "basis": {"doc_id": "R5", "location": "第十四條"}, "confirmed": True},
+                               {"step": "經任課教師、系主管同意後送教務處", "who": "任課教師、系主任", "basis": {"doc_id": "R5", "location": "第十四條"}, "confirmed": True}]
+        else:
+            d["answer"] = re.sub(r"\d+ 學分停修 \d+ 學分後只剩 \d+ 學分", f"{now} 學分停修 {drop} 學分後只剩 {left} 學分", d["answer"])
+        return d
+    if "公假" in matched and "學務長" in matched:                 # R2 第五條逾 5 日、S1 第四點超過 3 日
+        n = re.search(r"(\d+)\s*天", question)
+        if not n:
+            return None
+        n = int(n.group(1))
+        keep = [s for s in d["next_steps"] if "不一致" not in s["step"] and "更新" not in s["step"]]  # 去掉講兩份不一致的步驟
+        if n <= 3:
+            d["coverage"] = "有規定"
+            d["answer"] = (f"不需要。學生請假規則（R2）第五條規定，公假由所屬系主任核准，逾 5 日才要送學務長核定；"
+                           f"體育學系的注意事項（S1）第四點是超過 3 日才要另陳學務長。{n} 天兩份都不用學務長核准。")
+            d["next_steps"] = keep
+        elif n > 5:
+            d["coverage"] = "有規定"
+            d["answer"] = (f"需要。學生請假規則（R2）第五條規定，請假日數逾 5 日者應送學務長核定；"
+                           f"體育學系的注意事項（S1）第四點也要求超過 3 日另陳學務長核准，{n} 天兩份的結論一樣。")
+            d["next_steps"] = keep + [{"step": "系主任核准後，再送學務長核定", "who": "學務長", "basis": {"doc_id": "R2", "location": "第五條"}, "confirmed": True}]
+        else:                                                    # 4、5 天：兩份規定剛好不一樣，照題庫原本的回答
+            d["answer"] = d["answer"].replace("所以 4 天", f"所以 {n} 天")
+        return d
+    if "最少要修" in matched:                                    # R5 第十一條：一到三年級 12 學分、四年級 9 學分
+        g = re.search(r"大([一二三四])", question)
+        if not g:
+            return None
+        nth = {"一": "一", "二": "二", "三": "三", "四": "四"}[g.group(1)]
+        low = 9 if nth == "四" else 12
+        d["answer"] = re.sub(r"學士班第.學年每學期至少要修 \d+ 學分", f"學士班第{nth}學年每學期至少要修 {low} 學分", d["answer"])
+        return d
+    return None
 
 
 def answer_html(data: dict, matched: str | None) -> str:
     parts = []
     if matched:                                                   # 示範模式用了最接近的題目，要說清楚
         parts.append(note(f"示範模式沒有即時 AI，以下是題庫中最接近的題目「{esc(matched)}」的回答。", "info", ICON_INFO))
+    elif data.get("adapted"):                                     # 示範模式照同一條規定、用學生的數字重算
+        parts.append(note("示範模式沒有即時 AI，以下是依題庫裡同一條規定、套用你輸入的數字算出來的回答。", "info", ICON_INFO))
     used = data.get("profile_used")
     if used:                                                      # 這題是依學生的系所、入學年度回答的
         parts.append(f'<div class="who-chip">依 <b>{esc(used["department"])}・{esc(used["entry_year"])} 學年度入學</b> 的規定回答'
@@ -664,7 +732,7 @@ def handle_question(question: str, retry: bool = False):
         ask = data["ask"]
         st.session_state["chat"].append({"role": "assistant", "ask": True,                      # 標記這則是反問
                                          "html": f'<div class="answer"><p>{esc(ask["text"])}</p></div>'})
-        st.session_state["pending"] = {"question": data.get("question") or question, "ask": ask}  # 等學生選好再回答
+        st.session_state["pending"] = {"question": data.get("question") or question, "asked": question, "ask": ask}  # 等學生選好再回答；asked 是學生自己打的字
         return
     elif data.get("status") == "error":
         st.session_state["chat"].append({"role": "assistant", "html": note(
@@ -849,11 +917,75 @@ def all_questions() -> list:
     return list(dict.fromkeys(qs))
 
 
+GRADES = {1: "大一", 2: "大二", 3: "大三", 4: "大四"}
+PERSONAL = re.compile(r"大[一二三四]|\d+\s*(學分|天|日)")      # 題目裡跟「個人情況」有關的字：年級、學分數、天數
+
+
+def my_grade():
+    """依「我的身分」的入學學年度算出現在幾年級（例如 113 學年度入學，115 學年度就是大三）；算不出來回傳 None"""
+    year = st.session_state["profile"].get("entry_year")
+    if not year:
+        return None
+    today = datetime.date.today()
+    now = today.year - 1911 - (0 if today.month >= 8 else 1)     # 學年度從 8 月開始：2026 年 12 月是 115 學年度
+    return GRADES.get(now - int(year) + 1)                         # 超過大四（延畢）就不自動帶，讓學生自己改
+
+
+def personalize(q: str) -> str:
+    """建議題目裡的年級換成學生自己的年級（有設定入學學年度才換）"""
+    grade = my_grade()
+    return re.sub(r"大[一二三四]", grade, q) if grade else q
+
+
 def bot_send():
     q = st.session_state.get("bot_q")
     if q and q.strip():
-        handle_question(q)                                        # 選了建議題目或按 Enter，就當成問了這一題
-    st.session_state["bot_q"] = None                              # 清空輸入框，下次可以再問
+        if q in all_questions():                                  # 選了建議題目：先放進下面的編輯框，可以改完再送出
+            st.session_state["bot_draft"] = q
+            st.session_state["bot_edit"] = personalize(q)          # 有年級的題目，先換成學生自己的年級
+            st.session_state["pending"] = None                     # 改問別題了：收起上一題的反問選項，畫面才不會太長
+        else:                                                     # 自己打的字按 Enter：直接送出
+            handle_question(q)
+    st.session_state["bot_q"] = None                              # 清空搜尋框
+
+
+def bot_edit_send():
+    q = (st.session_state.get("bot_edit") or "").strip()
+    if q:
+        handle_question(q)                                        # 送出改好的問題
+    st.session_state["bot_draft"] = None
+
+
+def bot_edit_cancel():
+    st.session_state["bot_draft"] = None                          # 不問這題了，回到搜尋框
+
+
+def bot_input_area():
+    """小幫手的輸入區：平常是搜尋框；選了建議題目後變成可以修改的編輯框"""
+    if st.session_state.get("bot_draft"):                 # 選了建議題目：放進編輯框，改完再送出
+        draft = st.session_state["bot_draft"]
+        if not st.session_state.get("bot_edit") or st.session_state["bot_edit"] in (draft, st.session_state.get("bot_auto")):
+            st.session_state["bot_edit"] = personalize(draft)   # 還沒改過（或換頁被清掉）→ 依目前的身分重新帶入年級
+        st.session_state["bot_auto"] = st.session_state["bot_edit"]  # 記住程式自動帶入的版本，學生改過就不再覆蓋
+        if PERSONAL.search(draft):                          # 題目裡有年級、學分數、天數：提醒改成自己的情況
+            grade = my_grade()
+            tip = "這題有個人情況（年級、學分數、天數），請先改成你自己的再送出。"
+            if re.search(r"大[一二三四]", draft):
+                tip += (f"年級已依你的入學學年度帶入「{grade}」。" if grade
+                        else "還沒設定入學學年度：可以到左邊「我的身分」設定，或直接改題目裡的年級。")
+            show(f'<div class="bot-hint bot-tip">{esc(tip)}</div>')
+        else:
+            show('<div class="bot-hint">可以先修改題目，再按送出：</div>')
+        with st.form("bot_edit_form", border=False):
+            st.text_input("問題", key="bot_edit", label_visibility="collapsed")
+            c1, c2 = st.columns(2, gap="small")
+            c1.form_submit_button("送出", type="primary", width="stretch", on_click=bot_edit_send)
+            c2.form_submit_button("換一題", width="stretch", on_click=bot_edit_cancel)   # 回到搜尋框重新找題目
+    else:
+        # 搜尋框：打字時會跳出含有這些字的題目，選一題會放進編輯框；沒有想要的題目，直接按 Enter 送出自己打的字
+        st.selectbox("問題", all_questions(), index=None, key="bot_q", on_change=bot_send,
+                     accept_new_options=True, label_visibility="collapsed",
+                     placeholder="輸入問題（打「請假」會跳出相關題目）")
 
 
 # ---------- 右下角的小幫手：不管在哪一頁都可以問 ----------
@@ -877,9 +1009,11 @@ def floating_bot():
             chat = st.session_state.get("chat", [])
             pending = st.session_state.get("pending")
             if pending:                                          # 小幫手反問時：只放問題和選項，不放對話區，才不會太高
-                show(f'<div class="bubble-u">{esc(pending["question"])}</div>'
+                show(f'<div class="bubble-u">{esc(pending.get("asked") or pending["question"])}</div>'
                      f'<div class="bot-ask">{esc(pending["ask"]["text"])}</div>')
                 ask_profile_form("bot")
+                show('<div class="bot-hint">或改問別的問題：</div>')
+                bot_input_area()                                 # 反問時也能直接問別的，不用先選身分
                 return
             if chat:
                 with chat_box(240):                              # 整段對話都放進來，可以往上捲看之前的問答
@@ -890,6 +1024,8 @@ def floating_bot():
                             show(f'<div class="bot-body">{m["html"]}</div>')
             asked = {m["text"] for m in chat if m["role"] == "user"}
             ideas = [(short, q) for short, q in BOT_QUESTIONS if q not in asked][:2 if chat else 4]  # 問過的不再出現
+            if st.session_state.get("bot_draft"):                # 正在改題目時先不放預設問題，視窗才不會太長
+                ideas = []
             if ideas:                                            # 預設問題：點一下就直接帶入並送出
                 show('<div class="bot-hint">' + ("也可以問：" if chat else "點一題直接問，或在下面自己輸入：") + '</div>')
                 with st.container(horizontal=True, gap="small", key="botqs"):
@@ -897,33 +1033,43 @@ def floating_bot():
                         if st.button(short, key=f"botq_{i}", help=q):
                             handle_question(q)
                             st.rerun()
-            # 輸入框：打字時會跳出含有這些字的題目，點一題就送出；沒有想要的題目，直接按 Enter 也會送出自己打的字
-            st.selectbox("問題", all_questions(), index=None, key="bot_q", on_change=bot_send,
-                         accept_new_options=True, label_visibility="collapsed",
-                         placeholder="輸入問題（打「請假」會跳出相關題目）")
+            bot_input_area()
 
 
 # ---------- 主畫面 ----------
 show(CSS)                                                        # 套用樣式
-# 小幫手輸入框的下拉選單：Streamlit 內建會把「直接送出自己打的字」寫成英文「Add: …」，改成中文「直接問：…」
+# 小幫手輸入框的下拉選單：
+# 1. Streamlit 內建會把「直接送出自己打的字」寫成英文「Add: …」，改成中文「直接問：…」
+# 2. 還沒打字時不要跳出整份題目清單，打了字才顯示相關題目
 st.iframe("""<script>
 const doc = window.parent.document;
-if (!window.parent.__kgAddFix) {
-  window.parent.__kgAddFix = true;
-  new MutationObserver(() => {
+if (!window.parent.__kgBotFix) {
+  window.parent.__kgBotFix = true;
+  const fix = () => {
     doc.querySelectorAll('[role="option"]').forEach(li => {
       const walker = doc.createTreeWalker(li, NodeFilter.SHOW_TEXT);
       let t; while ((t = walker.nextNode())) {
         if (t.nodeValue.startsWith("Add: ")) t.nodeValue = "直接問：" + t.nodeValue.slice(5);
       }
     });
-  }).observe(doc.body, {childList: true, subtree: true, characterData: true});
+    const inp = doc.querySelector('.st-key-bot_q input');
+    const typing = inp && doc.activeElement === inp;          // 只管小幫手的搜尋框，其他下拉選單不動
+    doc.querySelectorAll('[role="listbox"]').forEach(lb => {
+      // 整個白色下拉框（Streamlit 1.4x 以後是 stSelectboxVirtualDropdown；舊版是 baseweb 的 popover）一起藏，不能只藏裡面的清單
+      const pop = lb.closest('[data-testid="stSelectboxVirtualDropdown"]') || lb.closest('[data-baseweb="popover"]') || lb;
+      pop.style.visibility = (typing && !inp.value.trim()) ? "hidden" : "";
+    });
+  };
+  new MutationObserver(fix).observe(doc.body, {childList: true, subtree: true, characterData: true});
+  doc.addEventListener("input", fix, true);                    // 每打一個字就重新判斷要不要顯示
+  doc.addEventListener("focusin", fix, true);
 }
 </script>""", height=1)
 st.session_state.setdefault("chat", [])
 st.session_state.setdefault("pending", None)                     # 機器人正在等學生回答的反問
 st.session_state.setdefault("profile", {"department": None, "entry_year": None})  # 學生的系所、入學年度
-env = '<span class="kg-env">示範資料</span>' if DATA_MODE == "mock" else ""
+env = ('<span class="kg-env">示範資料</span>' if DATA_MODE == "mock" and QA_MODE == "mock"
+       else '<span class="kg-env">問答為示範資料</span>' if QA_MODE == "mock" else "")   # 右上角標示哪些還是假資料
 show(f'<div class="kg-top"><div class="kg-brand"><div class="kg-logo"></div>'
      f'<div><div class="kg-name">KnowledgeGuard AI</div><div class="kg-sub">學校規定查核助手：找出矛盾、提醒舊版、告訴你下一步</div></div></div>{env}</div>')
 
@@ -944,8 +1090,10 @@ with st.sidebar:
             st.rerun()
     show('<div class="side-title" style="margin-top:14px">我的身分</div>')
     profile_box()
-    if DATA_MODE == "mock":
+    if DATA_MODE == "mock" and QA_MODE == "mock":
         show('<div class="side-note">目前是<b>示範資料</b>：畫面照後端格式寫好，不是 AI 即時判斷。後端完成後就能上傳任何文件、自由提問。</div>')
+    elif QA_MODE == "mock":
+        show('<div class="side-note"><b>文件檢查</b>會即時用 AI 判斷；<b>學生問答</b>目前是示範資料，只回答題庫裡準備好的題目。</div>')
 
 title = st.session_state["page"]
 page = next(fn for name, _, fn in PAGES if name == title)
