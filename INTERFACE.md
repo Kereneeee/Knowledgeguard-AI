@@ -11,13 +11,13 @@
 - 每個工具都**只回一個 JSON 物件**，不回 list。原因是 list 會被 MCP 拆成好幾則訊息，`ToolClient` 把文字接起來就不是合法的 JSON。
 - 預期內的錯誤（檔案不對、文件沒解析過、沒有 API key、參數不對）：`is_error = true`，訊息會寫原因。例如「資料庫裡沒有 R2，請先用 document_parser 解析這份文件」。
 - **段落代號** `passage_id` = `"文件代號:位置"`，例如 `"S1:第四點"`。位置就是 `document_parser` 回傳的 `location`。
-- 欄位名稱、可填的值一律照 `spaces/回傳後端md檔.md`《後端回傳格式》：
+- 欄位名稱、可填的值一律照 `spaces/後端回傳格式.md`《後端回傳格式》：
   - rule 的欄位是 `subject`、`target`、`situation`、`value`、`approver`。
   - level 只有 校規／處室／系所／系學會。
   - 內文沒寫的欄位一律 `null`。
 - 文件內容只是資料。藏指令的段落照樣保留在 passages 裡，並列在 `injection_quotes`，工具不會執行它。
 
-## 2. 五個工具
+## 2. 工具（文件檢查 5 個＋學生問答 1 個）
 
 ### 2.1 `document_parser(path=None, doc_id=None)`
 
@@ -186,6 +186,109 @@
     - `true`：沒有找不到的句子，而且至少一句來自段落原文（文件開頭的句子不會讓它變成 false）。
     - `null`：每一句都只在文件開頭找到（例如只引用了標題）。**要由 Verification 決定**，不要直接當成通過或不通過。
 - 原本「引用標題算不通過」的規則已改掉：標題在文件開頭裡，現在只標 `source = "header"`，不擋掉。
+
+### 2.6 `search_passages(question, profile=None, top_k=8, per_doc=3)`（學生問答，不用 AI）
+
+一個問題 → 從**文件庫**找相關段落。文件庫＝`docs/真實規定`、`docs/模擬文件` 的參考文件；網頁上傳的 D 號不在裡面。
+
+| 參數 | 說明 |
+|---|---|
+| `question` | 學生的問題原文 |
+| `profile` | `{"department": "資訊管理學系", "entry_year": "113"}`，可以是 `null` 或缺欄位；跟 `system2.answer(question, profile)` 的格式一樣，直接傳過來。系所要用全名（「資管系」這種簡稱對不到） |
+| `top_k` | `results` 最多幾段，1～30，預設 8。**舊版段落另外放在 `outdated`，不佔這個名額** |
+| `per_doc` | `results` 裡同一份文件最多幾段，預設 3（同一主題的不同文件，例如 R2 和 S7，才都會出現）；大於 `top_k` 時當作 `top_k` |
+
+回傳（範例：「大一要必修國防課程嗎？」，實際執行的結果，text 只列開頭）：
+```json
+{"question": "大一要必修國防課程嗎？",
+ "query_topics": ["必修課程"],
+ "results": [
+   {"doc_id": "R5", "location": "第五條", "text": "學士班學生一至二學年每學期必修體育課程,…",
+    "title": "輔仁大學學生選課辦法", "issuer": "教務會議", "level": "校規",
+    "date": "2024-11-21", "term": "113-1", "injection_detected": false,
+    "score": 0.768, "match": {"topics": ["必修課程"], "text_score": 0.105},
+    "version": {"is_latest": true, "same_title_docs": ["R3", "R5"], "latest_doc": "R5",
+                "latest_location": null, "latest_status": null, "latest_text": null},
+    "audience": {"department": null, "entry_years": null, "matches_profile": null, "note": null},
+    "context": []},
+   "…另外 3 段…"],
+ "outdated": [
+   {"doc_id": "R3", "location": "第六條", "text": "學士班學生一年級每學期必修全民國防教育軍事訓練課程,…",
+    "title": "輔仁大學學生選課辦法", "issuer": "教務會議", "level": "校規",
+    "date": "2018-11-29", "term": "107-1", "injection_detected": false,
+    "score": 0.91, "match": {"topics": ["必修課程"], "text_score": 0.194},
+    "version": {"is_latest": false, "same_title_docs": ["R3", "R5"], "latest_doc": "R5",
+                "latest_location": "第六條", "latest_status": "deleted", "latest_text": "(刪除)。"},
+    "audience": {"department": null, "entry_years": null, "matches_profile": null, "note": null},
+    "context": []},
+   "…R3 第十一條（新版已修改）…"],
+ "versions": [{"title": "輔仁大學學生選課辦法", "docs": ["R3", "R5"], "latest": "R5",
+               "notes": ["依發布／修正日期比較：R5 2024-11-21、R3 2018-11-29，R5 較新"]}],
+ "profile_check": {"depends_on_profile": false, "needs": [], "available": [], "matched": [], "profile_used": null},
+ "notes": ["從 14 份文件、155 段裡找；問題標到主題「必修課程」", "舊版跟最新版文字完全相同的段落 1 段，只列最新版",
+           "R3 第六條 是舊版：新版 R5 第六條 已刪除（列在 outdated）", "R3 第十一條 是舊版：新版 R5 第十一條 已修改（列在 outdated）"]}
+```
+
+**`results`：可以拿來回答的段落**
+- 只搜一般段落（`kind == "body"`）。「(刪除)」的條文、只有附則或聯絡資訊的段落不回。
+- 只有最新版（或判斷不出新舊）的段落。**舊版段落不會出現在這裡**。
+- `results` 是空的＝文件庫裡找不到相關規定，notes 寫「沒有找到相關段落」。
+- 排序：適用這位學生的 → 分數高。同分照代號、位置排，同樣的問題每次結果都一樣。
+- 分數（0～1，不用 AI）：
+  - 主題分：問題的主題（規定原文的關鍵詞，加上學生口語說法，例如「發燒、看醫生」→ 病假）有幾成被這段命中，越少見的主題權重越高。
+  - 文字分：字元 2～3 字組 TF-IDF 相似度。問題有主題時，也算段落裡每一句、每一款，取最高的，長條文才不會被稀釋。
+  - 總分 ＝ 0.6 × 主題分 ＋ 0.4 × 文字分，低於 0.2 不回。問題沒有標到主題時只看文字分，門檻提高到 0.5。
+  - `match.topics`：命中的主題；`match.text_score`：文字相似度原始值。
+
+**`outdated`：舊版段落（給格式二的 `outdated_warnings` 用，不能拿來回答）**
+- 標題相同的文件是同一份規定的不同版本，用 `version_date_compare` 的規則找最新那份；其他版本的段落放這裡。
+- **不佔 `top_k`**，`results` 再多也不會被擠掉。
+- 門檻：分數要達到 `results` 最後一名，也就是它如果是最新版、本來就排得進 `top_k` 才列（`results` 不滿 `top_k` 時用原本的門檻）。最多 10 段。
+- `version.latest_status`：`"changed"`（新版改過）、`"deleted"`（新版寫「(刪除)」，**這條規定已經沒有了**）或 `"not_found"`（新版找不到對應條文）。`latest_location`、`latest_text` 是新版那一段。
+- 跟新版文字完全一樣的舊版段落不列（沒有要提醒的），notes 記數量。
+- 標題不同的文件（例如 S7 vs R2）不算新舊版，會在 `results` 裡，由 Agent 看 `level`、`date` 判斷是不是規定矛盾。
+
+**`audience`：系所專用的規定**
+- `level` 是「系所」或「系學會」的文件，發文單位就是適用系所（`department`）；其他文件是 `null`。
+- `profile` 給了系所、跟文件不同 → `matches_profile: false`，`note` 寫「適用 OO，跟學生的系所不同，不能當作這位學生的答案」。**不刪，排到後面**。沒給系所時不篩選（`matches_profile: null`）。
+
+**`profile_check`：答案依系所、入學年度不同時（對應《後端回傳格式》格式二補充）**
+
+修業規則這類「每一系、每一個入學年度各有一份、同時有效」的文件（文件的 `entry_years` 有值）才會用到。這種文件不算新舊版，標題再像也不會被當成同一份規定的不同版本。
+
+| 欄位 | 說明 |
+|---|---|
+| `depends_on_profile` | 相關的段落裡有這種文件 → `true` |
+| `needs` | 學生還沒給、要先問的欄位：`"department"`、`"entry_year"`。不是空的時候，這種文件的段落**不會**出現在 `results` |
+| `available` | 文件庫裡相關的版本：`[{"doc_id", "title", "department", "entry_years"}]` |
+| `matched` | 符合學生系所和入學年度的版本代號；只有這些版本的段落會在 `results` 裡，其他版本不回（不能拿別的版本回答） |
+| `profile_used` | `depends_on_profile` 為 true 且 `needs` 是空的時候 = `{"department", "entry_year"}`（照學生給的）；否則 `null` |
+
+**詩媗怎麼對應格式二補充：**
+
+| `profile_check` | `system2.answer()` 回什麼 |
+|---|---|
+| `needs` 不是空的 | 補充 1：`status: "need_info"`，`ask.fields` 只放 `needs` 裡的欄位（`key` 照用；`label` 是「系所」「入學學年度」；系所 `options` 可以用 `available` 的 `department` 加上「其他系所」，入學年度 `options` 照前端的 108～114） |
+| `depends_on_profile` 為 true、`matched` 不是空的 | 補充 2：照格式二回答，`profile_used` 直接用 `profile_check.profile_used` |
+| `depends_on_profile` 為 true、`matched` 是空的 | 補充 3：`coverage: "沒有規定"`，`profile_used` 照填；next_steps 提醒到系網下載或問系辦（`confirmed: false`） |
+| `depends_on_profile` 為 false | 補充 4：直接回答，不反問、不填 `profile_used` |
+
+- 文件的 `entry_years`：補充寫「Document Parser 讀修業規則時，要多抓適用哪一系、哪一學年度入學」。目前 14 份文件都沒有這種文件，**抓取等 R25、R26 進來、看實際寫法再做**（適用系所會用發文單位）。現在的邏輯是用自己造的測試文件測的。
+
+**其他**
+- `context`：跟 `passage_retrieval` 一樣，同文件裡相關的例外條款（例如 S4 第九章第三點）。
+- `injection_detected`：這份文件有藏指令。段落原文照給，Agent 要當資料處理。
+- **文件庫同步**：每個 server 程式第一次呼叫 `search_passages` 時，會把 `docs/` 的參考文件同步進資料庫。
+  - 檔案的修改時間和大小沒變 → 直接跳過，14 份約 2～3 ms。
+  - 修改時間變了 → 比對 SHA-1，內容一樣也不重新解析。
+  - 新檔案或內容變了 → 重新解析（段落沒變的話 rule 結果保留）；檔案移走的不再被搜尋。
+  - 新文件（例如 R25、R26）放進資料夾就會被抓到，代號取檔名開頭（`R25_…`）。也可以手動跑 `python scripts/build_library.py`。
+  - 只讀那兩個資料夾裡的 PDF／DOCX，不碰 spaces/、xlsx、題庫、答案表。
+- 時間：新開一個 server 約 1.4 秒（載入程式），每題搜尋（含同步）約 0.1 秒。**建議 Agent 同一個 session 問多題時重用連線**。
+
+**格式二的 `outdated_warnings` 可以直接用程式產生（建議）：** `outdated` 的每一段 →
+`{"doc_id": 舊版代號, "location": 舊版位置, "note": "這是舊版，最新版 {latest_doc} {latest_location} 已修改（或：已刪除這條規定）"}`。
+標題不同但內容衝突的文件（例如 S7 vs R2）不在 `outdated`，要由 AI 判斷。
 
 ## 3. 段落的 rule 要挑哪一條（**待詩媗確認**）
 
