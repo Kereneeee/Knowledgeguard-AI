@@ -10,6 +10,7 @@ KnowledgeGuard AI — MCP Server（耘卉）
     passage_retrieval      把兩份文件該比的段落配成一組一組（依主題；新舊版逐條對齊）
     version_date_compare   比新舊和效力層級，格式同 verification_agent.compare_docs()
     evidence_check         檢查理由引用的原文是不是真的在引用的段落裡
+    search_passages        學生問答：一個問題 → 從文件庫（docs/ 的參考文件）找相關段落（不用 AI）
 每個工具都回傳一個 JSON 物件（不回傳 list：list 會被 MCP 拆成好幾則訊息，client 端不好解析）。
 """
 import contextlib
@@ -19,11 +20,12 @@ import sys
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from kg_tools import store
+from kg_tools import library, store
 from kg_tools.document_parser import parse_document
 from kg_tools.evidence_check import evidence_check as _evidence_check
 from kg_tools.passage_retrieval import TOP_PER_PASSAGE, retrieve
 from kg_tools.rule_extraction import extract_rules
+from kg_tools.search import PER_DOC, TOP_K, search
 from kg_tools.version_compare import version_date_compare as _compare
 
 mcp = MCPServer(
@@ -174,6 +176,56 @@ def evidence_check(quotes: list[str], passage_ids: list[str]) -> dict:
     conn = store.connect()
     try:
         return _evidence_check(quotes, passage_ids, lambda d: _load(conn, d))
+    finally:
+        conn.close()
+
+
+_library_synced = False
+
+
+def _sync_library(conn):
+    """每個 server 程式第一次搜尋時，把 docs/ 的參考文件同步進資料庫（檔案沒變就跳過，見 library.py）"""
+    global _library_synced
+    if _library_synced:
+        return None
+    info = library.sync(conn)
+    _library_synced = True
+    print(f"[library] {info['files']} 份，沒變 {info['unchanged']} 份，重新解析 {info['parsed']}，"
+          f"{info['seconds']} 秒", file=sys.stderr)                # stdout 是 MCP 的通訊管道，不能寫
+    return info
+
+
+@mcp.tool()
+@_explain_errors
+def search_passages(question: str, profile: dict[str, str | None] | None = None, top_k: int = TOP_K,
+                    per_doc: int = PER_DOC) -> dict:
+    """學生問答：從文件庫（docs/真實規定、docs/模擬文件 的參考文件，不含網頁上傳的 D 號）找跟問題相關的段落。不用 AI。
+
+    question：學生的問題。profile：{"department": 系所, "entry_year": 入學學年度}，可以是 null 或缺欄位。
+    top_k：最多回幾段。per_doc：同一份文件最多回幾段。
+    回傳 {"question", "query_topics", "results": [{doc_id, location, text, title, issuer, level, date, term,
+          injection_detected, score, match, version, audience, context}], "outdated": [舊版段落，格式同 results],
+          "versions", "profile_check", "notes"}
+    version：同一份規定有新舊版時，is_latest 標是不是最新版；舊版段落附上新版同位置的狀態（changed／deleted／not_found）。
+    audience：系所、系學會的文件適用哪個系；跟學生的系所不同時 matches_profile=false，不能當作這位學生的答案。
+    outdated：跟問題相關的舊版段落（新版已修改或刪除），不佔 top_k，給 outdated_warnings 用，不能拿來回答。
+    profile_check：答案依系所、入學年度不同時（修業規則）。needs 不是空的就先反問學生（need_info）；
+          profile_used 不是 null 就照它填格式二的 profile_used。
+    results 是空的：文件庫裡找不到相關規定。
+    """
+    conn = store.connect()
+    try:
+        info = _sync_library(conn)
+        docs = [store.load(conn, d) for d in store.library_ids(conn)]
+        ai = {d["document"]["doc_id"]: {loc: r["topics"] for loc, r in store.load_rules(conn, d["document"]["doc_id"]).items()}
+              for d in docs}
+        result = search(question, docs, ai_topics=ai, profile=profile, top_k=top_k, per_doc=per_doc)
+        if info and (info["parsed"] or info["removed"] or info["errors"]):
+            msg = f"文件庫同步：重新解析 {'、'.join(info['parsed']) or '無'}"
+            msg += f"；已不在文件庫：{'、'.join(info['removed'])}" if info["removed"] else ""
+            msg += f"；略過：{'；'.join(info['errors'])}" if info["errors"] else ""
+            result["notes"].append(msg)
+        return result
     finally:
         conn.close()
 

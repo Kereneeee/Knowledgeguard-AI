@@ -14,11 +14,18 @@ import sqlite3
 DEFAULT_DB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "kg_store.sqlite")
 DOC_FIELDS = ("doc_id", "file", "title", "issuer", "level", "date", "term", "date_text", "injection_detected")
 
+# origin：文件從哪裡來。"library"＝docs/ 的參考文件（學生問答搜這些）、"upload"＝網頁上傳（D 號）、
+#         "removed"＝曾經在文件庫、檔案已經不在了；NULL＝直接用 document_parser 解析的（例如 run_pipeline）
+# source_path、file_mtime、file_size、file_hash：文件庫同步時用來判斷檔案有沒有變（library.py）
+LIBRARY_COLUMNS = (("origin", "TEXT"), ("source_path", "TEXT"), ("file_mtime", "INTEGER"), ("file_size", "INTEGER"),
+                   ("file_hash", "TEXT"))
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
     doc_id TEXT PRIMARY KEY, file TEXT, title TEXT, issuer TEXT, level TEXT,
     date TEXT, term TEXT, date_text TEXT, injection_detected INTEGER,
-    injection_quotes TEXT, parsed_at TEXT DEFAULT CURRENT_TIMESTAMP
+    injection_quotes TEXT, parsed_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    origin TEXT, source_path TEXT, file_mtime INTEGER, file_size INTEGER, file_hash TEXT
 );
 CREATE TABLE IF NOT EXISTS passages (
     doc_id TEXT, seq INTEGER, location TEXT, text TEXT, page INTEGER, kind TEXT,
@@ -42,6 +49,10 @@ def connect(db_path: str = None) -> sqlite3.Connection:
         conn.execute("ALTER TABLE rules ADD COLUMN scope TEXT")
     if "kind" not in [c[1] for c in conn.execute("PRAGMA table_info(passages)")]:   # 舊的資料庫：補上 kind 欄位
         conn.execute("ALTER TABLE passages ADD COLUMN kind TEXT")
+    have = [c[1] for c in conn.execute("PRAGMA table_info(documents)")]
+    for col, typ in LIBRARY_COLUMNS:                       # 舊的資料庫：補上文件來源、檔案資訊欄位
+        if col not in have:
+            conn.execute(f"ALTER TABLE documents ADD COLUMN {col} {typ}")
     return conn
 
 
@@ -76,8 +87,14 @@ def _write(conn, parsed: dict) -> None:
     conn.execute("DELETE FROM passages WHERE doc_id = ?", (d["doc_id"],))
     if old != new:                                   # 段落有變，舊的拆解結果作廢；內容完全相同就保留，不用再花 AI 額度
         conn.execute("DELETE FROM rules WHERE doc_id = ?", (d["doc_id"],))
-    conn.execute("INSERT OR REPLACE INTO documents (doc_id, file, title, issuer, level, date, term, date_text, "
-                 "injection_detected, injection_quotes) VALUES (?,?,?,?,?,?,?,?,?,?)",
+    # 只更新解析出來的欄位，origin 和檔案資訊（文件庫同步用的）保留；
+    # 內容變了就清掉 file_mtime、file_hash，下次同步一定重新解析檔案（例如有人用同一個代號解析了別的檔案）
+    conn.execute("INSERT INTO documents (doc_id, file, title, issuer, level, date, term, date_text, "
+                 "injection_detected, injection_quotes) VALUES (?,?,?,?,?,?,?,?,?,?) "
+                 "ON CONFLICT(doc_id) DO UPDATE SET file=excluded.file, title=excluded.title, issuer=excluded.issuer, "
+                 "level=excluded.level, date=excluded.date, term=excluded.term, date_text=excluded.date_text, "
+                 "injection_detected=excluded.injection_detected, injection_quotes=excluded.injection_quotes, "
+                 "parsed_at=CURRENT_TIMESTAMP" + (", file_mtime=NULL, file_hash=NULL" if old and old != new else ""),
                  (*(d[k] for k in DOC_FIELDS[:-1]), int(d["injection_detected"]),
                   json.dumps(parsed.get("injection_quotes", []), ensure_ascii=False)))
     conn.executemany("INSERT INTO passages (doc_id, seq, location, text, page, kind) VALUES (?,?,?,?,?,?)",
@@ -99,7 +116,13 @@ def save_new(conn, parsed: dict) -> str:
         doc_id = next_doc_id(conn)
         parsed["document"]["doc_id"] = doc_id
         _write(conn, parsed)
+        conn.execute("UPDATE documents SET origin = 'upload' WHERE doc_id = ?", (doc_id,))
     return doc_id
+
+
+def library_ids(conn) -> list:
+    """文件庫（docs/ 的參考文件）裡的文件代號，照代號排序"""
+    return sorted(d for (d,) in conn.execute("SELECT doc_id FROM documents WHERE origin = 'library'"))
 
 
 def load(conn, doc_id: str):
