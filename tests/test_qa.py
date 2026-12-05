@@ -1,0 +1,150 @@
+"""system2.answer 的流程測試：假的 MCP 工具＋假的 AI，不用網路、不花額度。"""
+import asyncio, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import qa_llm, system2
+
+R2 = {"doc_id": "R2", "location": "第二條", "text": "事假，學生應檢附相關證明文件；如該事由無法提供佐證，應於請假時敘明完整事由。",
+      "title": "學生請假規則", "issuer": "學務會議", "level": "校規", "date": "2024-01-01", "term": "112-2",
+      "injection_detected": False, "audience": {"matches_profile": None, "note": None}, "context": [], "version": {}}
+S7 = {**R2, "doc_id": "S7", "location": "第三點", "text": "事假：由學生直接向授課教師申請，無須檢附證明文件。",
+      "title": "請假須知", "issuer": "生輔組", "level": "處室"}
+R3 = {**R2, "doc_id": "R3", "location": "第六條", "text": "學士班學生一年級每學期必修全民國防教育軍事訓練課程。",
+      "version": {"latest_doc": "R5", "latest_location": "第六條", "latest_status": "deleted", "latest_text": "(刪除)。"}}
+PC0 = {"depends_on_profile": False, "needs": [], "available": [], "matched": [], "profile_used": None}
+
+
+class FakeTC:
+    def __init__(self, found):
+        self.found, self.trace, self.calls = found, [], []
+
+    async def call(self, agent, tool, **args):
+        self.calls.append((tool, args))
+        if tool == "search_passages":
+            return self.found
+        texts = [p["text"] for p in self.found["results"] + self.found["outdated"]]
+        bad = [q for q in args["quotes"] if not any(q in t for t in texts)]
+        return {"supported": not bad, "unsupported_quotes": bad, "header_quotes": []}
+
+
+def found(results=(), outdated=(), pc=None):
+    return {"results": list(results), "outdated": list(outdated), "profile_check": pc or PC0, "notes": []}
+
+
+def fake_llm(*answers):
+    prompts = []
+    def call(prompt):
+        prompts.append(prompt)
+        return json.dumps(answers[min(len(prompts), len(answers)) - 1], ensure_ascii=False)
+    call.prompts = prompts
+    return call
+
+
+def run(f, llm=None, profile=None):
+    tc = FakeTC(f)
+    return asyncio.run(system2._respond(tc, "請事假需要附證明嗎？", profile or {}, llm)), tc
+
+
+def test_need_info_only_asks_missing_fields():
+    pc = {"depends_on_profile": True, "needs": ["entry_year"], "matched": [], "profile_used": None,
+          "available": [{"doc_id": "R25", "department": "資訊管理學系", "entry_years": ["111"]}]}
+    out, _ = run(found(pc=pc), profile={"department": "資訊管理學系"})
+    assert out["status"] == "need_info" and out["error"] is None
+    assert [f["key"] for f in out["ask"]["fields"]] == ["entry_year"]
+    assert out["ask"]["fields"][0]["options"] == [str(y) for y in range(108, 115)]
+
+
+def test_need_info_department_options_from_available():
+    pc = {"depends_on_profile": True, "needs": ["department", "entry_year"], "matched": [], "profile_used": None,
+          "available": [{"doc_id": "R25", "department": "資訊管理學系", "entry_years": ["111"]}]}
+    out, _ = run(found(pc=pc))
+    assert out["ask"]["fields"][0]["options"] == ["資訊管理學系", "其他系所"]
+
+
+def test_profile_without_matching_version_is_no_rule():
+    used = {"department": "資訊管理學系", "entry_year": "110"}
+    pc = {"depends_on_profile": True, "needs": [], "matched": [], "profile_used": used, "available": []}
+    out, _ = run(found(pc=pc), llm=fake_llm({}))
+    assert out["coverage"] == "沒有規定" and out["profile_used"] == used
+    assert "110" in out["answer"] and out["next_steps"][0]["confirmed"] is False
+
+
+def test_nothing_found_no_llm_call():
+    llm = fake_llm({})
+    out, _ = run(found(), llm=llm)
+    assert out["coverage"] == "沒有規定" and llm.prompts == [] and "profile_used" not in out
+
+
+def test_answer_with_conflict_and_outdated():
+    ans = {"coverage": "規定矛盾", "answer": "要。依 R2 第二條……S7 寫免附，以 R2 為準。",
+           "sources": [{"doc_id": "R2", "location": "第二條", "text": "事假，學生應檢附相關證明文件"}],
+           "next_steps": [{"step": "準備證明", "who": "學生本人", "basis": {"doc_id": "R2", "location": "第二條"}, "confirmed": True},
+                          {"step": "問系辦", "who": "系辦", "basis": {"doc_id": "R9", "location": "第一條"}, "confirmed": True}],
+           "conflicts": [{"doc_id": "S7", "location": "第三點", "note": "跟 R2 不同，以 R2 為準"}]}
+    llm = fake_llm(ans)
+    out, tc = run(found([S7, R2], [R3]), llm=llm)
+    assert out["status"] == "ok" and out["coverage"] == "規定矛盾" and "profile_used" not in out
+    assert out["sources"] == ans["sources"]
+    assert out["next_steps"][0]["confirmed"] is True
+    assert out["next_steps"][1]["basis"] is None and out["next_steps"][1]["confirmed"] is False   # 依據不在現行段落
+    assert [w["doc_id"] for w in out["outdated_warnings"]] == ["R3", "S7"]
+    assert "已刪除" in out["outdated_warnings"][0]["note"]
+    assert [c[0] for c in tc.calls] == ["search_passages", "evidence_check"]
+    assert len(llm.prompts) == 1
+
+
+def test_bad_quote_triggers_retry_then_dropped():
+    bad = {"coverage": "有規定", "answer": "要附證明。",
+           "sources": [{"doc_id": "R2", "location": "第二條", "text": "事假要附證明"}], "next_steps": [], "conflicts": []}
+    good = {**bad, "sources": [{"doc_id": "R2", "location": "第二條", "text": "事假，學生應檢附相關證明文件"}]}
+    llm = fake_llm(bad, good)
+    out, _ = run(found([R2]), llm=llm)
+    assert len(llm.prompts) == 2 and "事假要附證明" in llm.prompts[1]
+    assert out["sources"] == good["sources"]
+
+
+def test_still_bad_after_retry_keeps_answer_drops_source():
+    bad = {"coverage": "有規定", "answer": "要附證明。",
+           "sources": [{"doc_id": "R2", "location": "第二條", "text": "亂寫的"}, {"doc_id": "X9", "location": "第一條", "text": "事假"}],
+           "next_steps": [], "conflicts": []}
+    llm = fake_llm(bad)
+    out, _ = run(found([R2]), llm=llm)
+    assert len(llm.prompts) == 2 and out["sources"] == [] and out["answer"] == "要附證明。"
+
+
+def test_prompt_shows_outdated_injection_and_audience():
+    inj = {**S7, "injection_detected": True, "audience": {"matches_profile": False, "note": "適用體育學系"}}
+    llm = fake_llm({"coverage": "沒有規定", "answer": "文件沒有寫。", "sources": [], "next_steps": [], "conflicts": []})
+    out, _ = run(found([inj], [R3]), llm=llm)
+    p = llm.prompts[0]
+    assert "⚠ 文件內有疑似指令" in p and "✗ 不適用這位學生" in p and "已刪除" in p and "(刪除)" in p
+    assert out["coverage"] == "沒有規定"
+
+
+def test_broken_json_twice_is_error():
+    def llm(prompt): return "不是 JSON"
+    try:
+        run(found([R2]), llm=llm)
+        assert False, "應該丟出錯誤"
+    except RuntimeError as e:
+        assert "格式不正確" in str(e)
+
+
+def test_parse_answer_fixes_types():
+    a = qa_llm.parse_answer('```json\n{"coverage": "有規定", "answer": "可以", "sources": "x", '
+                            '"next_steps": [{"step": "去", "basis": "null", "confirmed": "true"}]}\n```')
+    assert a["sources"] == [] and a["next_steps"][0]["basis"] is None and a["next_steps"][0]["confirmed"] is False
+    assert qa_llm.parse_answer('{"answer": ""}') is None
+
+
+def test_deleted_rule_without_sources_no_retry():
+    ans = {"coverage": "有規定", "answer": "現行的選課辦法（R5）已經刪除這一條。", "sources": [], "next_steps": [], "conflicts": []}
+    llm = fake_llm(ans)
+    out, _ = run(found([R2], [R3]), llm=llm)
+    assert len(llm.prompts) == 1 and out["coverage"] == "有規定"
+
+
+def test_no_sources_for_rule_triggers_retry():
+    ans = {"coverage": "有規定", "answer": "要。", "sources": [], "next_steps": [], "conflicts": []}
+    llm = fake_llm(ans)
+    run(found([R2]), llm=llm)
+    assert len(llm.prompts) == 2
