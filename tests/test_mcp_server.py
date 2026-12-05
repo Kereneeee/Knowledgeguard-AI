@@ -57,7 +57,7 @@ def test_tools_over_stdio(tmp_path):
     ]
     tools, r = run_client(str(tmp_path / "t.sqlite"), calls)
     assert {"document_parser", "rule_extraction", "passage_retrieval", "version_date_compare", "evidence_check",
-            "search_passages"} == {t.name for t in tools.tools}
+            "search_passages", "save_result", "get_result", "list_results"} == {t.name for t in tools.tools}
     for x in r:                                   # 每個工具都只回一則訊息（詩媗的 ToolClient 會把所有訊息接起來當 JSON 解析）
         assert len(x.content) == 1
 
@@ -133,3 +133,36 @@ def test_search_passages_over_stdio(tmp_path):
     again = payload(r2[0])
     assert not any("文件庫同步" in n for n in again["notes"])
     assert again["results"] == first["results"]
+
+
+def test_save_result_over_stdio(tmp_path):
+    # 跑兩個 server 程式（像 run_pipeline 跑完開一次、網頁之後再開一次），存的結果要讀得回來、一字不改
+    db = str(tmp_path / "t.sqlite")
+    case = json.load(open(os.path.join(ROOT, "mock_data", "case_02.json"), encoding="utf-8"))
+    web = {**case, "case_id": None, "documents": [{**d, "doc_id": f"D{i + 1}"} for i, d in enumerate(case["documents"])]}
+    _, r = run_client(db, [
+        ("save_result", {"result": case, "source": "run_pipeline"}),
+        ("save_result", {"result": web, "source": "web"}),
+        ("save_result", {"result": {**case, "status": "done"}}),
+    ])
+    assert all(len(x.content) == 1 for x in r)
+    first, second = payload(r[0]), payload(r[1])
+    assert first["run_key"] == f"case:{case['case_id']}" and first["final_changed"] is None
+    assert second["run_key"] == "docs:D1|D2"
+    assert r[2].is_error and "status 只能是 ok 或 error" in r[2].content[0].text
+    _, r2 = run_client(db, [
+        ("save_result", {"result": case, "source": "run_pipeline"}),
+        ("get_result", {"case_id": case["case_id"]}),
+        ("get_result", {"doc_ids": ["D1", "D2"]}),
+        ("list_results", {}),
+        ("get_result", {"result_id": 999}),
+    ])
+    again = payload(r2[0])
+    assert again["previous_id"] == first["result_id"] and again["final_changed"] is False
+    got = payload(r2[1])
+    assert got["result_id"] == again["result_id"] and got["is_latest"] and got["result"] == case
+    assert payload(r2[2])["result"] == web
+    listed = payload(r2[3])["results"]
+    assert [x["result_id"] for x in listed] == [again["result_id"], second["result_id"], first["result_id"]]
+    assert [x["is_latest"] for x in listed] == [True, True, False]
+    assert r2[4].is_error and "找不到" in r2[4].content[0].text
