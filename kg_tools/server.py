@@ -4,13 +4,16 @@ KnowledgeGuard AI — MCP Server（耘卉）
 啟動（stdio 傳輸，給 Agent 或 MCP client 呼叫；要在 repo 最外層執行）：
     python -m kg_tools.server
 
-提供的 5 個工具（參數和回傳格式見 INTERFACE.md）：
+提供的工具（參數和回傳格式見 INTERFACE.md）：
     document_parser        解析一份規定／公告，回傳 documents 欄位＋照條號／點次切好的段落，存進資料庫
     rule_extraction        把段落拆成 rule 欄位（主題、對象、情境、數值、核准人）＋主題標籤（會呼叫 Gemini）
     passage_retrieval      把兩份文件該比的段落配成一組一組（依主題；新舊版逐條對齊）
     version_date_compare   比新舊和效力層級，格式同 verification_agent.compare_docs()
     evidence_check         檢查理由引用的原文是不是真的在引用的段落裡
     search_passages        學生問答：一個問題 → 從文件庫（docs/ 的參考文件）找相關段落（不用 AI）
+    save_result            把一組文件的檢查結果（格式一）存進資料庫，保留歷史
+    get_result             讀回存過的結果（預設最新一筆）
+    list_results           列出存過的結果
 每個工具都回傳一個 JSON 物件（不回傳 list：list 會被 MCP 拆成好幾則訊息，client 端不好解析）。
 """
 import contextlib
@@ -20,7 +23,7 @@ import sys
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from kg_tools import library, store
+from kg_tools import library, results, store
 from kg_tools.document_parser import parse_document
 from kg_tools.evidence_check import evidence_check as _evidence_check
 from kg_tools.passage_retrieval import TOP_PER_PASSAGE, retrieve
@@ -226,6 +229,53 @@ def search_passages(question: str, profile: dict[str, str | None] | None = None,
             msg += f"；略過：{'；'.join(info['errors'])}" if info["errors"] else ""
             result["notes"].append(msg)
         return result
+    finally:
+        conn.close()
+
+
+@mcp.tool()
+@_explain_errors
+def save_result(result: dict, source: str | None = None) -> dict:
+    """把一組文件的檢查結果（格式一，《後端回傳格式》整份）存進資料庫，保留歷史（同一組重跑會新增一筆，不覆蓋）。
+
+    存之前檢查格式一的欄位，不合格就回錯誤、不存；存的內容一字不改。
+    source："run_pipeline"（跑題組）、"web"（網頁上傳）或 null。
+    回傳 {"result_id", "run_key", "saved_at", "previous_id", "final_changed"}
+    run_key：有 case_id → "case:3"；case_id 是 null（網頁上傳）→ "docs:D1|D2"。
+    final_changed：跟同一組上一筆的整組結果（status、final_verdict 的 result／authoritative／authority_basis）不同 → true，
+          相同 → false，第一次存 → null。
+    """
+    conn = store.connect()
+    try:
+        return results.save(conn, result, source)
+    finally:
+        conn.close()
+
+
+@mcp.tool()
+@_explain_errors
+def get_result(result_id: int | None = None, case_id: int | None = None, doc_ids: list[str] | None = None) -> dict:
+    """讀回存過的檢查結果。三個參數剛好給一個：
+    result_id → 那一筆；case_id 或 doc_ids（["D1", "D2"]，照存檔時 documents 的順序）→ 那一組最新的一筆。
+    回傳 {"result_id", "run_key", "saved_at", "source", "is_latest", "result": 存進去的格式一，原樣}
+    """
+    conn = store.connect()
+    try:
+        return results.get(conn, result_id=result_id, case_id=case_id, doc_ids=doc_ids)
+    finally:
+        conn.close()
+
+
+@mcp.tool()
+@_explain_errors
+def list_results(case_id: int | None = None, limit: int = 20) -> dict:
+    """列出存過的檢查結果（最新的排前面，不含內容）。給 case_id 就只列那一組的歷史。limit：1～200。
+    回傳 {"results": [{result_id, run_key, case_id, doc_ids, status, final_result, authoritative, authority_basis,
+          saved_at, source, is_latest}]}
+    """
+    conn = store.connect()
+    try:
+        return results.list_all(conn, case_id=case_id, limit=limit)
     finally:
         conn.close()
 

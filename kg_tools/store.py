@@ -36,6 +36,13 @@ CREATE TABLE IF NOT EXISTS rules (
     extracted_at TEXT DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (doc_id, location)
 );
+CREATE TABLE IF NOT EXISTS results (
+    result_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_key TEXT NOT NULL, case_id INTEGER, doc_ids TEXT, system TEXT, status TEXT,
+    final_result TEXT, authoritative TEXT, authority_basis TEXT,
+    source TEXT, saved_at TEXT, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS results_run_key ON results (run_key, result_id);
 """
 
 
