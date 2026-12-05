@@ -28,6 +28,24 @@ import unicodedata             # NFKC：把 R2 PDF 裡長得一樣但編碼不�
 NO_CONFLICT_WORDS = ["並無衝突", "沒有衝突", "無衝突", "不衝突", "並不矛盾", "沒有矛盾", "不矛盾"]      # 出現就一定有問題
 NO_CONFLICT_RE = re.compile(r"(?<![有是否])(" + "|".join(NO_CONFLICT_WORDS) + ")")             # 「有無衝突」「是否不衝突」不算
 NOT_SAME_THING = re.compile(r"適用(範圍|情境|對象|情況)不同|不是同一件事|講的不是同一|主題不同|無關")   # 這種理由應該判 Consistent
+
+VAGUE_RE = re.compile(r"原則上|得酌予|酌予|特殊情形|必要時|盡量|視.{0,8}而定|另洽")   # 第 2 步的模糊寫法
+
+def _below_nums(text) -> set:
+    """抓「未達 50」「低於 50」「50 分以下」這種門檻裡的數字"""
+    t = unicodedata.normalize("NFKC", text or "")
+    return set(re.findall(r"(?:未達|低於|不足|未滿)\s*(\d+)", t)) | set(re.findall(r"(\d+)\s*分?\s*以下", t))
+
+
+def _boundary_only(pair: dict, ex: str, reason) -> list:
+    """兩段的門檻是同一個數字（一份寫「未達 X」、一份寫「X 以下」），AI 卻拿「剛好 X」或「門檻認定」說兩份不同（第 10 組實測）"""
+    nums = _below_nums(pair["a"]["text"]) & _below_nums(pair["b"]["text"])
+    if not nums:
+        return []
+    hits = [n for n in nums if re.search(rf"(?:剛好|恰好|正好|等於)\s*{n}|(?<!\d){n}\s*分?\s*(?:（含）|\(含\))|(?<!\d){n}\s*分(?:的|之)?(?:學生|者|同學)", ex or "")]
+    if not hits and re.search(r"邊界|門檻認定|是否包含|含不含|包不包含|門檻.{0,4}(?:不同|差異)", (ex or "") + str(reason or "")):
+        hits = sorted(nums)
+    return hits
 SAME_WORDS = ["規定相同", "內容相同", "規定一致", "內容一致"]                                         # 沒有同時講哪裡不同才算有問題
 DIFF_WORDS = ["不同", "不一致", "改為", "修正為", "但", "卻", "然而", "刪除", "差異"]                   # 例：「其他內容相同，但第五條改為逾 5 日」是正常的
 
@@ -108,9 +126,10 @@ VERIFY_PROMPT = """你是 KnowledgeGuard 的 Verification Agent。你會拿到�
 - 義務和權利不一樣：「應」「須」「均應出席」是義務；「得」「有……之權利」是權利。一份寫義務、一份寫權利，算規定不同（例如「全體學生均應出席」vs「全體學生均有參加之權利」）。
 - 只是稱呼不同的人，算同一種人，不算核准人不同：系主任＝系主管＝所長＝學位學程主任（都是系所主管）；學務長＝學生事務長；授課教師＝任課教師＝授課老師。
 - 「同意」「核可」「核准」「簽准」都是「要這個人點頭才行」，一份寫「經某人同意」、另一份寫「經某人核可」，算一樣。
-- 門檻的寫法不同但意思一樣，不算規定不同：「未達 X」＝「X 以下（不含 X）」＝「低於 X」。同一段前面已經寫「X（含）以上」可以怎樣，後面的「X 以下」就是指沒到 X 的人，不要因為「X 剛好等於門檻」這種邊界寫法，就判兩份規定不同。
+- 門檻的寫法不同但意思一樣，不算規定不同：「未達 X」＝「X 以下（不含 X）」＝「低於 X」。同一段前面已經寫「X（含）以上」可以怎樣，後面的「X 以下」就是指沒到 X 的人，不要因為「X 剛好等於門檻」這種邊界寫法，就判兩份規定不同。conflict_example 也不能挑剛好等於門檻的人（例如剛好 50 分）。
 - 申請管道不同不算規定不同：線上系統（學生資訊平台、學生資訊入口網）和紙本的請假單、公假單，只是填寫方式不同。
 - 一份只多寫了流程細節（例如誰彙整名單、有問題找誰協助），另一份沒寫這些，不算矛盾。
+- 「向某人提出申請」「向某人請假」「送某人簽核」是說申請要交給誰，不是說由誰核准。一份寫「向授課教師提出申請」、另一份寫「經系主任核准」，不算核准人不同；理由裡也不能把「申請對象」寫成「核准人」。
 - 「送某單位確認」「彙整」「簽證」「轉送」是流程步驟，不是核准。一份寫「送某單位確認後申請」、另一份寫「經某人核准」，不算核准人不同（前者根本沒寫誰核准）。只有兩份都寫了「由誰核准」而且是不同的人，才算核准人不同。
 - 先看段落裡有沒有但書、例外或「優先適用」的條款，把它們算進去再比。如果有附「同一份文件裡相關的特別規定」，也要一起算進去：特別規定說某些情況另外處理或優先適用，就以特別規定為準。
 - 情境相同、規定也相同 → Consistent。
@@ -335,6 +354,14 @@ def check_finding(f, pair: dict, cmp: dict, docs: dict = None) -> list:
     elif res == "Contradiction" and re.search(r"假設|視為|假如|如果.{0,6}當作", ex):        # 第 10 組實測：用「若視為…」硬套條件
         problems.append(f"conflict_example 用了假設的說法（「{ex[:40]}…」），代表這個學生其實不符合其中一段的條件。"
                         f"請重新檢查：真的有一個學生兩段都管得到嗎？沒有的話 result 改成 Consistent")
+    vague = [q for q in (f.get("evidence_quotes") or []) if isinstance(q, str) and VAGUE_RE.search(q)]
+    if res == "Contradiction" and vague:                              # 第 7 組實測（12/5）：自己引了「特殊情形得酌予」還判矛盾
+        problems.append(f"你引用的「{vague[0]}」用了「{VAGUE_RE.search(vague[0]).group(0)}」這種沒有明確標準的寫法（見第 2 步）。"
+                        f"如果它就是正在比的那一點，result 要改成 Ambiguous；如果跟正在比的那一點無關，就不要引它，改引真正有衝突的原文")
+    if res == "Contradiction" and _boundary_only(pair, ex, f.get("reason")):
+        n = _boundary_only(pair, ex, f.get("reason"))[0]
+        problems.append(f"兩段的門檻都是 {n}：「未達 {n}」和「{n} 以下」意思一樣，都是指沒到 {n} 的人（見第 3 步）。"
+                        f"不能拿「剛好 {n} 分」或「門檻認定不同」說兩份規定不同；請只比門檻以外的內容（核准人、要不要附證明等），都一樣就改成 Consistent")
 
     # 標籤和「以哪份為準」要對得起來（判斷步驟 4、5）
     if res in ("Consistent", "Ambiguous", "Insufficient") and (auth or basis):
@@ -704,6 +731,34 @@ if __name__ == "__main__":
     seen = []
     f = verify_pair(P_S4_R5, DOCS10, lambda p: seen.append(p) or json.dumps([hedge, good10][len(seen) - 1], ensure_ascii=False))
     expect("例子用「視為」硬套條件 → 重判，改對後判 Consistent", len(seen) == 2 and "假設的說法" in seen[1] and f["result"] == "Consistent")
+
+    # 7h-7. 第 10 組實測（12/5）：「未達50分」vs「50分以下」，AI 說門檻認定不同判矛盾 → 重判
+    P_S4_R5b = {"a": P_S4_R5["a"], "b": {"doc_id": "R5", "location": "第九條", "text": "第九條：學士班學生修習學年課程，上學期成績不及格，但達50分（含）以上者，得續修下學期課程；50分以下者，應經任課教師同意及系主管核可，始得續修。"}}
+    edge = dict(bad10, same_situation=True, a_situation="上學期未達50分", b_situation="上學期50分以下",
+                conflict_example="例子：上學期剛好 50 分的學生；A 管不到他，B 要他經同意",
+                reason="兩份對於續修門檻規定不同，R5 明確定義50分（含）以上者得續修，兩者在門檻認定上存在差異",
+                evidence_quotes=["未達50分者，須經授課教師及系主任同意", "50分以下者，應經任課教師同意及系主管核可"])
+    edge_ok = dict(edge, result="Consistent", authoritative=None, authority_basis=None, conflict_example=None,
+                   reason="兩段門檻都是沒到50分，都要授課教師同意和系主管核可，規定相同", suggestion="無需修正")
+    seen = []
+    f = verify_pair(P_S4_R5b, DOCS10, lambda p: seen.append(p) or json.dumps([edge, edge_ok][len(seen) - 1], ensure_ascii=False))
+    expect("「未達50」vs「50以下」拿邊界說不同 → 重判，改對後判 Consistent", len(seen) == 2 and "門檻都是 50" in seen[1] and f["result"] == "Consistent")
+    # 門檻一樣但核准人真的不同、例子挑 45 分 → 不會被擋
+    real = dict(edge, conflict_example="例子：上學期 45 分的學生；A 要系主任同意，B 要院長核可", reason="核准人不同：S4 要系主任，R5 要院長")
+    expect("門檻一樣、例子挑 45 分、理由講核准人 → 不會被這條擋", not any("門檻都是" in x for x in check_finding(real, P_S4_R5b, compare_docs(DOCS10["S4"], DOCS10["R5"]), DOCS10)))
+
+    # 7h-8. 第 7 組實測（12/5）：引了 S8「特殊情形得酌予事後補辦」卻判矛盾 → 重判成 Ambiguous
+    P_S8_R2 = {"a": {"doc_id": "S8", "location": "第二點", "text": "二、申請時間：公假原則上應事前申請，惟特殊情形得酌予事後補辦。"},
+               "b": P_S7_R2["b"]}
+    DOCS8 = dict(DOCS, S8={"doc_id": "S8", "title": "經濟學系系際盃公假申請說明", "level": "系所", "date": None, "term": None})
+    vq = {"topic": "公假申請時限", "result": "Contradiction", "authoritative": "R2", "authority_basis": "效力層級",
+          "reason": "S8 允許事後補辦，R2 要事前申請", "evidence_quotes": ["特殊情形得酌予事後補辦", P_S7_R2["b"]["text"][:12]],
+          "suggestion": "S8 應依 R2 修正", "warnings": [], "same_situation": True, "conflict_example": "例子：經濟系參賽學生……",
+          "self_check": {"label_matches_reason": True}}
+    vq_ok = dict(vq, result="Ambiguous", authoritative=None, authority_basis=None, conflict_example=None, reason="S8 用「原則上」「得酌予」，讀不出明確規定")
+    seen = []
+    f = verify_pair(P_S8_R2, DOCS8, lambda p: seen.append(p) or json.dumps([vq, vq_ok][len(seen) - 1], ensure_ascii=False))
+    expect("自己引了模糊字句還判矛盾 → 重判，改對後判 Ambiguous", len(seen) == 2 and "沒有明確標準" in seen[1] and f["result"] == "Ambiguous")
 
     # 7i. 判矛盾卻拿標題當引用 → 提示會明確說「標題只能用來說明適用範圍不同」
     seen = []

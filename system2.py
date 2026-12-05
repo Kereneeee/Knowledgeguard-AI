@@ -134,6 +134,7 @@ async def _respond(tc, question, profile, call_llm=None):
     for s in ans["next_steps"]:                               # 依據只能是現行段落，不是就當一般建議
         if s["basis"] and qa_llm.pid(s["basis"]["doc_id"], s["basis"]["location"]) not in current:
             s["basis"], s["confirmed"] = None, False
+    warnings = qa_llm.keep_related(warnings, ans)               # 舊版提醒只留跟這題有關的（qa_llm 的規則）
     seen = {(w["doc_id"], w["location"]) for w in warnings}
     for c in ans["conflicts"]:                                # AI 判斷的規定矛盾（較低層級那份）
         if qa_llm.pid(c["doc_id"], c["location"]) in current and (c["doc_id"], c["location"]) not in seen:

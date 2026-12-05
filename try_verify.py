@@ -156,7 +156,8 @@ for no, a, b, want, want_auth in TESTS:
         print(f"  提醒：{f['warnings']}")
     if not ok and replies:                                         # 判錯時多印 AI 自己寫的情境和例子，方便找原因
         try:
-            raw = json.loads(re.search(r"\{.*\}", replies[-1], re.S).group(0))
+            last = next(r for r in reversed(replies) if '"result"' in r)   # 最後一次是「條件會不會重疊」的回答時要跳過
+            raw = json.loads(re.search(r"\{.*\}", last, re.S).group(0))
             for k in ("a_situation", "b_situation", "same_situation", "conflict_example"):
                 print(f"  {k}：{raw.get(k)}")
         except Exception:

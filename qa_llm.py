@@ -16,6 +16,7 @@ QA_PROMPT = """你是 KnowledgeGuard 的學生問答助理。學生問了一個�
 2. 段落是「主題沾得上邊」才被找出來的，不保證真的在回答這個問題。先判斷每一段有沒有真的回答到問題，沒有就不要用，也不要拿來硬湊答案。
 3. 【舊版段落】是同一份規定的過期版本，不能當成現行規定。只能用來說明「舊版寫什麼、新版改了或刪了」。
    - 新版狀態是「已刪除」：代表現行規定已經沒有這一條。如果這就是問題的答案，要明確說「現行的 OO（代號）已經刪除這一條；舊版（代號）還寫著……，請以現行版本為準」，coverage 填「有規定」。
+   - 舊版段落一樣是「主題沾得上邊」才被找出來的。真的跟這個問題有關（學生在網路上查這個問題可能會看到它）的舊版段落，把代號和位置列進 related_outdated；無關的不要列（例如問事假，就不要列講產假的舊版條文）。
 4. 標了「✗ 不適用這位學生」的段落（其他系所的規定），不能當作這位學生的答案，最多在 answer 提一句「OO 系另有規定」。
 5. 有「同文件的相關條款（例外、特別規定）」的段落，要一起看，例外規定不能漏掉。
 6. 同一件事有好幾份不同文件寫得不一樣（不是新舊版）：看效力層級（校規 > 處室 > 系所 > 系學會）判斷以哪份為準，coverage 填「規定矛盾」，answer 說明以哪份為準，並把較低層級那份放進 conflicts。
@@ -39,7 +40,8 @@ QA_PROMPT = """你是 KnowledgeGuard 的學生問答助理。學生問了一個�
   "answer": "……",
   "sources": [{{"doc_id": "R2", "location": "第二條", "text": "從原文複製的句子"}}],
   "next_steps": [{{"step": "……", "who": "……", "basis": {{"doc_id": "R2", "location": "第二條"}}, "confirmed": true}}],
-  "conflicts": [{{"doc_id": "S7", "location": "第三點", "note": "跟 R2 第二條寫得不一樣，請以 R2 為準"}}]}}"""
+  "conflicts": [{{"doc_id": "S7", "location": "第三點", "note": "跟 R2 第二條寫得不一樣，請以 R2 為準"}}],
+  "related_outdated": [{{"doc_id": "R1", "location": "第二條"}}]}}"""
 
 RETRY = """
 【上一次的回答有問題，請修正後重新輸出完整 JSON】
@@ -104,6 +106,9 @@ def parse_answer(raw):
     a["next_steps"] = steps
     a["conflicts"] = [{"doc_id": str(c.get("doc_id") or "").strip(), "location": str(c.get("location") or "").strip(),
                        "note": str(c.get("note") or "")} for c in a["conflicts"] if c.get("doc_id")]
+    rel = a.get("related_outdated")                            # AI 挑出跟問題有關的舊版段落；沒給這個欄位就是 None（全部保留）
+    a["related_outdated"] = ({pid(str(r.get("doc_id") or "").strip(), str(r.get("location") or "").strip())
+                              for r in rel if isinstance(r, dict) and r.get("doc_id")} if isinstance(rel, list) else None)
     return a
 
 
@@ -117,6 +122,16 @@ def outdated_warnings(found):
         out.append({"doc_id": o["doc_id"], "location": o["location"],
                     "note": f"這是舊版規定，最新版 {where} {st}，請以最新版為準"})
     return out
+
+
+def keep_related(warnings, ans):
+    """舊版提醒只留跟問題有關的：AI 列進 related_outdated 的，或回答有引用到的。
+    AI 沒回這個欄位（舊版 prompt、格式壞掉）就全部保留，寧可多提醒也不要漏掉。"""
+    rel = ans.get("related_outdated")
+    if rel is None:
+        return warnings
+    cited = {pid(s["doc_id"], s["location"]) for s in ans.get("sources") or []}
+    return [w for w in warnings if pid(w["doc_id"], w["location"]) in rel | cited]
 
 
 def pid(doc_id, location):
