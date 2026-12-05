@@ -105,6 +105,24 @@ def to_output(pk, report, trace, case_id=None):
     return to_format1(pk, mine, tr, case_id=case_id)
 
 
+async def save_results(outputs, source):
+    """把格式一存進資料庫（save_result，保留歷史）。run_all 回傳時連線已經關了，所以另外開一次。
+    某一筆存失敗不影響結果，只印警告。"""
+    env = {**get_default_environment(), **{k: os.environ[k] for k in PASS_ENV if k in os.environ}}
+    params = StdioServerParameters(command=REAL_SERVER[0], args=REAL_SERVER[1:], cwd=ROOT, env=env)
+    saved = []
+    async with stdio_client(params) as (r, w):
+        async with ClientSession(r, w) as session:
+            await session.initialize()
+            tc = ToolClient(session)
+            for out in outputs:
+                try:
+                    saved.append(await tc.call("Integration Agent", "save_result", result=out, source=source))
+                except ToolError as e:
+                    print(f"⚠ 結果沒有存進資料庫：{e}", file=sys.stderr)
+    return saved
+
+
 def main(argv):
     global SERVER_CMD
     flags = {a for a in argv if a.startswith("--")}
@@ -126,10 +144,12 @@ def main(argv):
     gold = gold_pairs()
     report, trace, packets = asyncio.run(run_all([f"Q{n}" for n in nums] or None, gold, LLMVerificationAgent(call_llm)))
     ok = tot = 0
+    outputs = []
     for pk in packets:
         n = int(pk.pair_id[1:])
         data = to_output(pk, report, trace, case_id=n)
         write_case(data, os.path.join(ROOT, "results_system2"))
+        outputs.append(data)
         expected = gold[pk.pair_id][2]
         print(f"\n第 {n} 組 {pk.doc_a} vs {pk.doc_b}（答案 {expected}）送出 {len(pk.matches)} 組段落")
         for note in pk.notes:
@@ -150,6 +170,13 @@ def main(argv):
     if tot:
         from score import append_score
         append_score("System2-pipeline", ok, 0, tot, "run_pipeline.py（MCP）")
+    try:                                              # 結果存進資料庫；存失敗不影響上面的結果
+        for s in asyncio.run(save_results(outputs, "run_pipeline")):
+            if s["final_changed"]:
+                print(f"※ {s['run_key']} 的整組結果跟上一次不同（上一筆 #{s['previous_id']}）")
+        print(f"已存進資料庫 {len(outputs)} 組")
+    except Exception as e:
+        print(f"⚠ 結果沒有存進資料庫：{e}", file=sys.stderr)
 
 
 if __name__ == "__main__":

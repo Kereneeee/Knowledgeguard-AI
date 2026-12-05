@@ -39,6 +39,10 @@ def analyze(docs):
         for d in out["documents"]:                          # 沒有日期和學期 → 不能比新舊，提醒人工確認
             if out["final_verdict"] and not d["date"] and not d["term"]:
                 out["final_verdict"]["warnings"].append(f"{d['doc_id']} 沒有日期，無法判斷新舊，建議人工確認")
+        try:                                                 # 存進資料庫（跟網頁拿到的一樣）；存失敗不能讓網頁壞掉
+            asyncio.run(run_pipeline.save_results([out], "web"))
+        except Exception as e:
+            print(f"⚠ 結果沒有存進資料庫：{_why(e)}", file=sys.stderr)
         return out
     except Exception as e:                                   # 後端出錯一律回 status=error，網頁會顯示
         return _err(_why(e))
