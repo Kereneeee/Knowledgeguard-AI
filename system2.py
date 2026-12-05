@@ -130,6 +130,9 @@ async def _respond(tc, question, profile, call_llm=None):
             break
     if ans is None:
         raise RuntimeError("AI 回覆的格式不正確，請再問一次")
+    deleted = any((o.get("version") or {}).get("latest_status") == "deleted" for o in found["outdated"])
+    if ans["coverage"] != "沒有規定" and not ans["sources"] and not deleted:   # 重試後引用還是對不上原文，全被拿掉了
+        ans["answer"] = ans["answer"].rstrip() + "（系統無法確認原文出處，請自行查閱原文。）"
     current = {qa_llm.pid(p["doc_id"], p["location"]) for p in found["results"]}
     for s in ans["next_steps"]:                               # 依據只能是現行段落，不是就當一般建議
         if s["basis"] and qa_llm.pid(s["basis"]["doc_id"], s["basis"]["location"]) not in current:

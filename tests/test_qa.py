@@ -108,7 +108,8 @@ def test_still_bad_after_retry_keeps_answer_drops_source():
            "next_steps": [], "conflicts": []}
     llm = fake_llm(bad)
     out, _ = run(found([R2]), llm=llm)
-    assert len(llm.prompts) == 2 and out["sources"] == [] and out["answer"] == "要附證明。"
+    assert len(llm.prompts) == 2 and out["sources"] == []
+    assert out["answer"] == "要附證明。（系統無法確認原文出處，請自行查閱原文。）"
 
 
 def test_prompt_shows_outdated_injection_and_audience():
@@ -140,7 +141,7 @@ def test_deleted_rule_without_sources_no_retry():
     ans = {"coverage": "有規定", "answer": "現行的選課辦法（R5）已經刪除這一條。", "sources": [], "next_steps": [], "conflicts": []}
     llm = fake_llm(ans)
     out, _ = run(found([R2], [R3]), llm=llm)
-    assert len(llm.prompts) == 1 and out["coverage"] == "有規定"
+    assert len(llm.prompts) == 1 and out["coverage"] == "有規定" and "無法確認" not in out["answer"]
 
 
 def test_no_sources_for_rule_triggers_retry():
@@ -148,3 +149,14 @@ def test_no_sources_for_rule_triggers_retry():
     llm = fake_llm(ans)
     run(found([R2]), llm=llm)
     assert len(llm.prompts) == 2
+
+
+def test_no_rule_answer_has_no_source_note():
+    ans = {"coverage": "沒有規定", "answer": "文件沒有寫。", "sources": [], "next_steps": [], "conflicts": []}
+    out, _ = run(found([R2]), llm=fake_llm(ans))
+    assert out["answer"] == "文件沒有寫。"
+
+
+def test_summary_punctuation():
+    import format1
+    assert format1.tidy("公假：R2 較新。；病假：一致。") == "公假：R2 較新；病假：一致。"
