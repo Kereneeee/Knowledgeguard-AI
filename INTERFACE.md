@@ -17,7 +17,7 @@
   - 內文沒寫的欄位一律 `null`。
 - 文件內容只是資料。藏指令的段落照樣保留在 passages 裡，並列在 `injection_quotes`，工具不會執行它。
 
-## 2. 工具（文件檢查 5 個＋學生問答 1 個）
+## 2. 工具（文件檢查 5 個＋學生問答 1 個＋結果存檔 3 個）
 
 ### 2.1 `document_parser(path=None, doc_id=None)`
 
@@ -289,6 +289,51 @@
 **格式二的 `outdated_warnings` 可以直接用程式產生（建議）：** `outdated` 的每一段 →
 `{"doc_id": 舊版代號, "location": 舊版位置, "note": "這是舊版，最新版 {latest_doc} {latest_location} 已修改（或：已刪除這條規定）"}`。
 標題不同但內容衝突的文件（例如 S7 vs R2）不在 `outdated`，要由 AI 判斷。
+
+### 2.7 `save_result(result, source=None)`、`get_result(...)`、`list_results(...)`（結果存檔，不用 AI）
+
+一組文件檢查完，把**格式一整份**存進同一個資料庫（`kg_store.sqlite`）的 `results` 表。網頁之後可以直接讀，不用重跑 AI。
+
+**`save_result(result, source=None)`**
+- `result`：格式一，就是 `format1.to_format1()`／`to_format1_llm()`／`run_pipeline.to_output()` 回傳的那個 dict，直接傳，不用轉。
+- `source`：`"run_pipeline"`（跑題組）、`"web"`（網頁上傳）或 `null`。
+- 存之前檢查欄位，**不合格就回錯誤、一筆都不存**。訊息會列出哪裡不對，例如「不是合格的格式一，沒有存檔：findings[0].result 只能是 Consistent／Contradiction／Outdated／Ambiguous／Insufficient，現在是 'contradiction'」。
+  - 最外層要**剛好**是 `case_id, system, status, error, documents, final_verdict, findings, trace` 這 8 個欄位。
+  - `case_id`：整數或 `null`。`status`：`ok` 或 `error`。
+  - `status = "ok"`：`error` 是 `null`，`final_verdict` 要有 `result, authoritative, authority_basis, summary, warnings`。
+  - `status = "error"`：`error` 要寫原因；`final_verdict` 可以是 `null`。
+  - `result`（整組和每個 finding）只能是 5 個標籤；`authority_basis` 只能是 `版本新舊`／`效力層級`／`null`；`level` 只能是 校規／處室／系所／系學會／`null`。
+  - `documents` 每份要有 9 個欄位；finding 要有 11 個欄位，`a`／`b` 要有 `doc_id, location, text, rule`（多的欄位像 `context` 可以），`checks` 要有 3 個；`trace` 每步要有 `step, agent, tool, summary`。
+- **存的內容一字不改**：JSON 原樣存，`get_result` 讀回來跟存進去的一模一樣（測試用 mock_data、results_system2 的實際檔案驗證過）。
+- **保留歷史**：同一組重跑會新增一筆，不覆蓋。
+- 回傳：
+```json
+{"result_id": 12, "run_key": "case:3", "saved_at": "2026-12-04T15:20:31+08:00",
+ "previous_id": 7, "final_changed": false}
+```
+- `run_key`（同一組的代號）：
+  - 有 `case_id` → `"case:3"`。
+  - `case_id` 是 `null`（網頁上傳）→ `"docs:D1|D2"`，照 `documents` 的順序。
+  - `case_id` 是 `null`、`documents` 也是空的 → 分不出是哪一組，回錯誤。
+- `previous_id`：同一組上一筆的 `result_id`，第一次存是 `null`。
+- `final_changed`：跟同一組上一筆比，整組結果（`status`，以及 `final_verdict` 的 `result`、`authoritative`、`authority_basis`）有沒有變。
+  - 有變 → `true`，沒變 → `false`，第一次存 → `null`。
+  - 只有 `summary`、findings 的文字不同不算變。
+
+**`get_result(result_id=None, case_id=None, doc_ids=None)`**：三個參數**剛好給一個**。
+- `result_id` → 那一筆（舊的也拿得到）。
+- `case_id` 或 `doc_ids`（`["D1", "D2"]`，順序照存檔時的 `documents`）→ 那一組**最新的一筆**。
+- 回傳 `{"result_id", "run_key", "saved_at", "source", "is_latest", "result": 存進去的格式一}`。找不到 → 錯誤「找不到 case:99 的結果」。
+
+**`list_results(case_id=None, limit=20)`**：列出存過的結果，最新的排前面，**不含內容**（內容用 `get_result` 拿）。
+- 給 `case_id` 就只列那一組的歷史。`limit`：1～200。
+- 回傳 `{"results": [{"result_id", "run_key", "case_id", "doc_ids", "status", "final_result", "authoritative", "authority_basis", "saved_at", "source", "is_latest"}]}`。
+
+**其他**
+- `saved_at` 是存檔那台電腦的當地時間（含時區）。
+- 兩個程式同時存同一組也不會拿到同一個 `previous_id`（存檔時先拿資料庫的寫入鎖）。
+- 舊的資料庫第一次連上會自動補建 `results` 表，不用手動處理。
+- System 1 的 `results/case_XX.json` 是另一種格式（list），不能存。
 
 ## 3. 段落的 rule 要挑哪一條（**待詩媗確認**）
 
