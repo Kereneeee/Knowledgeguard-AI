@@ -28,8 +28,8 @@ import unicodedata  # 全形、半形字統一（對上傳檔名用）
 
 import streamlit as st  # 網頁框架
 
-DATA_MODE = "mock"        # 文件檢查（＋文件庫）：後端做好之後改成 "backend"
-QA_MODE = "mock"          # 學生問答（＋右下角小幫手）：system2.answer 還沒接上真檢索，先維持 "mock"；接好再改成 "backend"
+DATA_MODE = "backend"     # 文件檢查（＋文件庫）："backend" 用真的 AI；沒有 API key 或想看示範時改成 "mock"
+QA_MODE = "backend"       # 學生問答（＋右下角小幫手）："backend" 用 search_passages＋AI；想看示範時改成 "mock"
 MOCK_DIR = "mock_data"    # 假資料放的資料夾
 
 st.set_page_config(page_title="KnowledgeGuard AI", page_icon=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "favicon.png"), layout="wide",
@@ -706,13 +706,15 @@ def answer_html(data: dict, matched: str | None) -> str:
             items.append(f'<li><div>{esc(s["step"])}{tag}<div class="who">找：{esc(s.get("who") or "—")}{go}</div></div></li>')
         parts.append(f'<div class="h3">下一步怎麼做</div><ol class="steps">{"".join(items)}</ol>')
     if data.get("sources"):                                       # 回答引用的原文
-        srcs = "".join(f'<div class="src"><div class="src-label">{esc(s["doc_id"])}　{esc(s.get("location") or "")}</div>'
-                       f'<div class="src-text">{esc(s.get("text"))}</div></div>' for s in data["sources"])
+        old = {(w["doc_id"], w.get("location")) for w in data.get("outdated_warnings", []) if "舊版" in (w.get("note") or "")}
+        srcs = "".join(f'<div class="src"><div class="src-label">{esc(s["doc_id"])}　{esc(s.get("location") or "")}'
+                       + ('<span class="tag check">舊版，僅供對照</span>' if (s["doc_id"], s.get("location")) in old else "")  # 引用的是過期條文時標清楚
+                       + f'</div><div class="src-text">{esc(s.get("text"))}</div></div>' for s in data["sources"])
         parts.append(f'<div class="h3">引用的規定</div>{srcs}')
     return "".join(parts)
 
 
-def handle_question(question: str, retry: bool = False):
+def handle_question(question: str, retry: bool = False, shown: bool = False):
     question = question.strip()
     if not question:
         return
@@ -721,7 +723,7 @@ def handle_question(question: str, retry: bool = False):
     if retry:                                                               # 學生選好身分了：把剛剛的反問換成正式回答
         if chat and chat[-1].get("ask"):
             chat.pop()
-    else:
+    elif not shown:                                                         # shown：問題已經先放進對話了（學生問答頁）
         chat.append({"role": "user", "text": question})                      # 先記下使用者的問題
     data, matched = find_answer(question)
     if data is None:
@@ -787,7 +789,7 @@ def profile_box():
 def pick_suggestion():
     q = st.session_state.get("suggest")
     if q:
-        handle_question(q)                                        # 點了建議題目，就當成使用者問了這一題
+        st.session_state["ask_now"] = q                           # 點了建議題目：先記下來，畫面上顯示「正在查」再回答
     st.session_state["suggest"] = None                            # 清掉選取，下次還能再點
 
 
@@ -802,16 +804,25 @@ def tab_qa():
                     st.text(m["text"])
                 else:
                     show(m["html"])
+        waiting = st.session_state.get("qa_waiting")
+        if waiting:                                               # 問題已經顯示了，接著在下面轉圈、等答案
+            st.session_state["qa_waiting"] = None                 # 先清掉：就算這次出錯，也不會一直重問
+            with st.chat_message("assistant", avatar=":material/shield:"):
+                with st.spinner("正在查規定、請 AI 整理答案，大約十幾秒…" if QA_MODE == "backend" else "查詢中…"):
+                    handle_question(waiting, shown=True)
+            st.rerun()                                            # 答案好了，重新整理顯示
     scroll_to_last_question("qachat", "[data-testid='stChatMessage']", offset=80)  # 打開時停在最新的問題（扣掉上方標題列的高度）
     if not st.session_state["chat"]:
         show('<div class="empty"><b>想問什麼？</b>在下面輸入問題，或點一個建議的題目開始。</div>')
     ask_profile_form("qa")                                        # 機器人反問系所、入學年度時，選項顯示在這裡
     st.pills("試試這些問題", [q["question"] for q in load_mock_cohort()] + [q["question"] for q in load_mock_qa()],
              key="suggest", on_change=pick_suggestion)
-    prompt = st.chat_input("輸入你的問題，例如：請事假需要附證明嗎？")
-    if prompt:
-        handle_question(prompt)
-        st.rerun()                                                # 重新整理，讓新的對話照順序顯示
+    prompt = st.chat_input("輸入你的問題，例如：請事假需要附證明嗎？") or st.session_state.pop("ask_now", None)
+    if prompt and prompt.strip() and not st.session_state.get("qa_waiting"):
+        st.session_state["pending"] = None                        # 問新問題時，取消上一題的反問
+        st.session_state["chat"].append({"role": "user", "text": prompt.strip()})  # 先讓問題出現在對話裡
+        st.session_state["qa_waiting"] = prompt.strip()           # 下一輪再去查答案（畫面先顯示問題和轉圈）
+        st.rerun()
     if st.session_state["chat"] and st.button("清除對話"):
         st.session_state["chat"] = []
         st.session_state["pending"] = None
