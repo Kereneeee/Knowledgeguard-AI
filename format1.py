@@ -1,6 +1,6 @@
 """把 Agent 的結果轉成隊友前端／grade.py 要的格式（app_system2.py 的「後端回傳格式」）。
 輸出：{case_id, system, status, error, documents, final_verdict, findings, trace}"""
-import json, os
+import json, os, re
 from agents import LABELS_ZH
 
 PRIORITY = ["Outdated", "Contradiction", "Ambiguous", "Insufficient", "Consistent"]  # 整組結論取最嚴重的
@@ -48,12 +48,19 @@ def to_format1(pk, report, trace, case_id=None, status="ok", error=None):
             "findings": findings, "trace": _trace(trace)}
 
 
+def tidy(text):
+    """摘要是好幾句理由用「；」接起來的，每句理由本來就以「。」結尾，接起來會變成「。；」。重複的標點只留後面那個。"""
+    return re.sub(r"[。，、；]\s*(?=[；。])", "", text or "")
+
+
 def to_format1_llm(pk, findings, trace, case_id=None, status="ok", error=None):
     """Verification 用 LLM 版（findings 已是格式一）時的整組輸出，final_verdict 用珮君的 final_verdict()。"""
     from verification_agent import final_verdict
     findings = [{k: v for k, v in f.items() if k != "pair"} for f in findings]
+    fv = final_verdict(findings)
+    fv["summary"] = tidy(fv["summary"])
     return {"case_id": case_id, "system": "system2", "status": status, "error": error,
-            "documents": documents(pk), "final_verdict": final_verdict(findings), "findings": findings,
+            "documents": documents(pk), "final_verdict": fv, "findings": findings,
             "trace": _trace(trace)}
 
 
