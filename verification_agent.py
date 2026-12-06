@@ -37,6 +37,23 @@ def _below_nums(text) -> set:
     return set(re.findall(r"(?:未達|低於|不足|未滿)\s*(\d+)", t)) | set(re.findall(r"(\d+)\s*分?\s*以下", t))
 
 
+APPROVE_RE = re.compile(r"核准|核可|核定|同意|簽准|准予")                       # 段落裡有寫「由誰點頭」的字
+APPLY_TO_RE = re.compile(r"向[^，。；,;]{1,12}?(?:提出申請|申請|請假|辦理)|送[^，。；,;]{1,10}?簽核")   # 只寫「申請交給誰」
+APPROVER_CLAIM_RE = re.compile(r"核准人|核准權責|核准者|由[^，。；,;]{1,10}?核准")   # 理由在講「誰核准」
+
+
+def _approver_unwritten(pair: dict, reason) -> list:
+    """理由說兩份的核准人不同，但其中一段根本沒寫誰核准、只寫「向某人提出申請」（12/7 網頁實測：S1 第三點 vs R2 第五條）"""
+    if not APPROVER_CLAIM_RE.search(str(reason or "")):
+        return []
+    out = []
+    for side in ("a", "b"):
+        text = (pair[side].get("text") or "") + _context_text(pair[side].get("context"))
+        if not APPROVE_RE.search(text) and APPLY_TO_RE.search(text):
+            out.append((pair[side]["doc_id"], APPLY_TO_RE.search(text).group(0)))
+    return out
+
+
 def _boundary_only(pair: dict, ex: str, reason) -> list:
     """兩段的門檻是同一個數字（一份寫「未達 X」、一份寫「X 以下」），AI 卻拿「剛好 X」或「門檻認定」說兩份不同（第 10 組實測）"""
     nums = _below_nums(pair["a"]["text"]) & _below_nums(pair["b"]["text"])
@@ -358,6 +375,10 @@ def check_finding(f, pair: dict, cmp: dict, docs: dict = None) -> list:
     if res == "Contradiction" and vague:                              # 第 7 組實測（12/5）：自己引了「特殊情形得酌予」還判矛盾
         problems.append(f"你引用的「{vague[0]}」用了「{VAGUE_RE.search(vague[0]).group(0)}」這種沒有明確標準的寫法（見第 2 步）。"
                         f"如果它就是正在比的那一點，result 要改成 Ambiguous；如果跟正在比的那一點無關，就不要引它，改引真正有衝突的原文")
+    if res in ("Contradiction", "Outdated") and _approver_unwritten(pair, f.get("reason")):
+        doc, said = _approver_unwritten(pair, f.get("reason"))[0]
+        problems.append(f"理由在講核准人，但 {doc} 這段沒有寫由誰核准，只寫了「{said}」：這是申請要交給誰，不是誰核准（見第 3 步）。"
+                        f"理由不能說 {doc} 的核准人是誰；請只比兩段都有寫到的內容，沒有其他不同就改成 Consistent")
     if res == "Contradiction" and _boundary_only(pair, ex, f.get("reason")):
         n = _boundary_only(pair, ex, f.get("reason"))[0]
         problems.append(f"兩段的門檻都是 {n}：「未達 {n}」和「{n} 以下」意思一樣，都是指沒到 {n} 的人（見第 3 步）。"
@@ -759,6 +780,24 @@ if __name__ == "__main__":
     seen = []
     f = verify_pair(P_S8_R2, DOCS8, lambda p: seen.append(p) or json.dumps([vq, vq_ok][len(seen) - 1], ensure_ascii=False))
     expect("自己引了模糊字句還判矛盾 → 重判，改對後判 Ambiguous", len(seen) == 2 and "沒有明確標準" in seen[1] and f["result"] == "Ambiguous")
+
+    # 7h-9. 12/7 網頁實測：S1 第三點只寫「向授課教師提出申請」，AI 卻說「文件A的核准人為授課教師」判矛盾 → 重判
+    P_APPLY = {"a": {"doc_id": "S1", "location": "第三點", "text": "三、公假應於10日前檢附比賽秩序冊、選派公文或集訓通知等相關證明,向授課教師提出申請。因臨時性賽事或集訓無法事先申請者,得於事後一週內補辦,逾期不予受理。"},
+               "b": {"doc_id": "R2", "location": "第五條", "text": "學生公假除情況急迫者外,應於請假日前,經系(所、學位學程)或校內派遣(邀請)單位檢附有關證明文件簽證,由學生填寫公假單,經所屬系主任(所長、學位學程主任)核准;但請假日數逾5日者,應送學務長核定。"}}
+    DOCS_S1 = dict(DOCS, S1={"doc_id": "S1", "title": "體育學系學生參賽公假申請注意事項", "level": "系所", "date": "2026-03-02", "term": "114-2"})
+    appr = {"topic": "公假申請流程與核准", "result": "Contradiction", "authoritative": "R2", "authority_basis": "效力層級",
+            "reason": "S1規定公假申請應於10日前提出，且核准人為授課教師；R2則規定核准人為系主任，兩者在核准權責上存在衝突。",
+            "evidence_quotes": ["向授課教師提出申請", "經所屬系主任(所長、學位學程主任)核准"], "suggestion": "S1 應修正", "warnings": [],
+            "same_situation": True, "conflict_example": "例子：請公假的體育系學生；S1 要他向授課教師申請，R2 要他經系主任核准", "self_check": {"label_matches_reason": True}}
+    appr_ok = dict(appr, result="Consistent", authoritative=None, authority_basis=None, conflict_example=None,
+                   reason="S1 只寫申請要交給授課教師，沒寫誰核准；R2 寫由系主任核准，兩者沒有衝突", suggestion="無需修正")
+    seen = []
+    f = verify_pair(P_APPLY, DOCS_S1, lambda p: seen.append(p) or json.dumps([appr, appr_ok][len(seen) - 1], ensure_ascii=False))
+    expect("一段只寫「向某人提出申請」、理由卻說它的核准人 → 重判，改對後判 Consistent", len(seen) == 2 and "沒有寫由誰核准" in seen[1] and f["result"] == "Consistent")
+    # 兩段都有寫核准人、真的不同（第 2 組 S1 第四點 vs R2 第五條）→ 不會被這條擋
+    both = {"a": {"doc_id": "S1", "location": "第四點", "text": "四、公假之核准權責如下:(一)公假3日以內者,經授課教師及系主任核准。(二)公假超過3日者,除經授課教師及系主任核准外,須另陳請學務長核准。"}, "b": P_APPLY["b"]}
+    expect("兩段都有寫核准人 → 不會被這條擋", not _approver_unwritten(both, "兩者核准權責不同"))
+    expect("理由沒講核准人 → 不會被這條擋", not _approver_unwritten(P_APPLY, "申請期限不同：10日前 vs 請假日前"))
 
     # 7i. 判矛盾卻拿標題當引用 → 提示會明確說「標題只能用來說明適用範圍不同」
     seen = []

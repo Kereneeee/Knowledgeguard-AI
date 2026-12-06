@@ -553,7 +553,29 @@ def tab_check():
     render_check_result(data)
 
 
+def upload_labels(data: dict) -> dict:
+    """網頁上傳的文件，工具會編 D1、D2…而且一直往上加（上傳第 9 次就變 D17、D18），畫面上改成「文件A」「文件B」"""
+    ids = [d.get("doc_id") for d in data.get("documents", [])]
+    if len(ids) != 2 or not all(isinstance(i, str) and re.fullmatch(r"D\d+", i) for i in ids):
+        return {}                                                # 示範資料（R、S 代號）不用改
+    return dict(zip(ids, ("文件A", "文件B")))
+
+
+def relabel(obj, names: dict):
+    """把結果裡所有文字的 D 代號換成文件A／B（doc_id 欄位也一起換，左右對應才不會亂）"""
+    if not names:
+        return obj
+    if isinstance(obj, str):
+        return re.sub(r"(?<![A-Za-z0-9])(D\d+)(?!\d)", lambda m: names.get(m.group(1), m.group(1)), obj)
+    if isinstance(obj, list):
+        return [relabel(x, names) for x in obj]
+    if isinstance(obj, dict):
+        return {k: v if k == "file" else relabel(v, names) for k, v in obj.items()}   # 檔名不動：查看原文 PDF 要靠它找檔案
+    return obj
+
+
 def render_check_result(data: dict):
+    data = relabel(data, upload_labels(data))                    # 只改顯示，不改存起來的結果
     docs = {d["doc_id"]: d for d in data.get("documents", [])}   # 用代號查文件資料
     fv = data.get("final_verdict") or {}
     name, tone = LABEL.get(fv.get("result"), ("未知", "gray"))
@@ -799,7 +821,7 @@ def tab_qa():
     st.session_state.setdefault("chat", [])
     with st.container(key="qachat"):                              # 包起來，讓畫面可以自動捲到最新的問題
         for m in st.session_state["chat"]:                        # 顯示之前的對話
-            with st.chat_message(m["role"], avatar=":material/person:" if m["role"] == "user" else ":material/shield:"):
+            with st.chat_message(m["role"], avatar=":material/person:" if m["role"] == "user" else ":material/plagiarism:"):
                 if m["role"] == "user":
                     st.text(m["text"])
                 else:
@@ -807,7 +829,7 @@ def tab_qa():
         waiting = st.session_state.get("qa_waiting")
         if waiting:                                               # 問題已經顯示了，接著在下面轉圈、等答案
             st.session_state["qa_waiting"] = None                 # 先清掉：就算這次出錯，也不會一直重問
-            with st.chat_message("assistant", avatar=":material/shield:"):
+            with st.chat_message("assistant", avatar=":material/plagiarism:"):
                 with st.spinner("正在查規定、請 AI 整理答案，大約十幾秒…" if QA_MODE == "backend" else "查詢中…"):
                     handle_question(waiting, shown=True)
             st.rerun()                                            # 答案好了，重新整理顯示
