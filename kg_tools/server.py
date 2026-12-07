@@ -153,12 +153,14 @@ def passage_retrieval(doc_a: str, doc_b: str, mode: str = "auto", topic: str | N
 def version_date_compare(doc_a: str, doc_b: str) -> dict:
     """比兩份文件的新舊和效力層級（不看檔名，只用內文抓到的日期、學期、標題、層級）。
 
-    回傳格式同 verification_agent.compare_docs()，可以直接傳給 verify_pair(..., cmp=結果)：
-    {"same_title": bool, "newer": 代號或 null, "higher": 代號或 null, "notes": [說明]}
+    回傳格式同 verification_agent.compare_docs()，再多 different_cohort，可以直接傳給 verify_pair(..., cmp=結果)：
+    {"same_title": bool, "newer": 代號或 null, "higher": 代號或 null, "notes": [說明], "different_cohort": bool}
+    different_cohort=true：兩份是適用不同入學年度的修業規則（例如 R25 vs R26），同時有效、不是新舊版，不能判 Outdated。
     """
     conn = store.connect()
     try:
-        return _compare(_load(conn, doc_a)["document"], _load(conn, doc_b)["document"])
+        pa, pb = _load(conn, doc_a), _load(conn, doc_b)
+        return _compare(pa["document"], pb["document"], pa.get("applies_to"), pb.get("applies_to"))
     finally:
         conn.close()
 

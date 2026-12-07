@@ -31,17 +31,37 @@ CN = "一二三四五六七八九十百零〇"
 
 RE_PAGE_NO = re.compile(r"^-?\s*\d{1,3}\s*-?$")                              # 「- 1 -」或單獨的「1」
 RE_TABLE_HEAD = re.compile(r"對照表$")                                       # 「…修正條文對照表」
-RE_ARTICLE = re.compile(rf"^第([{CN}]+)條(?=$|\s|:)\s*:?\s*(.*)$")           # 第五條 / 第五條: / 第五條  學生…
-RE_CHAPTER = re.compile(rf"^第([{CN}]+)章(?:$|\s+|:)(.*)$")                 # 第一章 總則
+RE_ARTICLE = re.compile(rf"^第\s*([{CN}](?:\s*[{CN}])*)\s*條(?=$|\s|:)\s*:?\s*(.*)$")   # 第五條 / 第五條: / 第 五 條（R11～R14 條號中間有空格）
+RE_CHAPTER = re.compile(rf"^第\s*([{CN}](?:\s*[{CN}])*)\s*章(?:$|\s+|:)(.*)$")      # 第一章 總則
 RE_POINT = re.compile(r"^([一二三四五六七八九十]+)、(.*)$")                  # 一、二、（只認行首）
 RE_LABEL = re.compile(r"^(發文日期|發布日期|出版日期|公告日期|發文字號|發布單位|編印單位|協編單位|主旨|依據|說明|公告事項|受文者)\s*:\s*(.*)$")
-RE_REVISION = re.compile(r"^(中華民國)?\s*\d{2,3}\s*(年|\.|學年度)")       # 修訂紀錄行：開頭是日期或學年度
-RE_REVISION_END = re.compile(r"(修正|修訂|增訂|訂定|制定)?通過\s*$")
+# 修訂紀錄行：開頭是日期或學年度（學則是「教育部85.08.08 …函同意修正備查」）
+RE_REVISION = re.compile(r"^(中華民國|教育部)?\s*\d{2,3}\s*(年|\.|學年度)")
+# 結尾：…通過（含「決議通過」「制訂通過」）、系務會議「修訂」「修正」、教育部「備查」「核定」
+RE_REVISION_END = re.compile(r"((修正|修訂|增訂|訂定|制定|制訂)?(決議)?通過|修訂|修正|備查|核定)\s*$")
+RE_MOE = re.compile(r"^教育部.*(備查|核定)\s*$")                            # 報教育部備查＝全校層級的規定
 RE_ROC_YMD = re.compile(r"(\d{2,3})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 RE_ROC_DOT = re.compile(r"^(\d{2,3})\.(\d{1,2})\.(\d{1,2})(?!\d)")
 RE_TERM = re.compile(rf"(\d{{2,3}})\s*學年度\s*第\s*([12一二])\s*學期")
-RE_MEETING = re.compile(r"(?:學期|次)\s*(?:第\s*\d+\s*次\s*)?([一-鿿]+?會議)\s*(?:修正|修訂|增訂|訂定|制定)?通過")
+RE_MEETING = re.compile(r"(?:學期|次)\s*(?:第\s*\d+\s*次\s*)?([一-鿿]+?會議)\s*"
+                        r"(?:(?:修正|修訂|增訂|訂定|制定|制訂)?(?:決議)?通過|修訂|修正)")
 RE_DEPT = re.compile(r"([一-鿿]{1,10}?(?:學系|研究所|學位學程))")
+RE_ATTACHMENT = re.compile(r"^(附件|附表|附錄)\s*[一二三四五六七八九十\d]*\s*$")   # 標題上面的「附件一」不是標題
+# 適用入學學年度（修業規則的標題）。比對前先拿掉空白
+RE_ENTRY = [
+    (re.compile(r"(\d{2,3})[~～至-](\d{2,3})學年度?入學"), "range"),                  # 104～106學年度入學
+    (re.compile(r"(\d{2,3})學年度?入學(?:新)?生?起(?:適用)?"), "from"),               # 114學年度入學生起適用
+    (re.compile(r"(?:自)?(\d{2,3})學年度?起入學"), "from"),                            # 自114學年度起入學
+    (re.compile(r"適用(\d{2,3})學年度?入學"), "one"),                                 # 適用111學年入學新生
+    (re.compile(r"(\d{2,3})學年度?入學(?:新)?生?適用"), "one"),                       # 111學年度入學新生適用
+]
+# Word 轉 PDF 時自動產生的圖片替代文字：「一張含有 圓形, 螢幕擷取畫面… 的圖片」「AI 產生的內容可能不正確。」
+RE_ALT_START = re.compile(r"^一張含有")
+RE_ALT_AI = re.compile(r"^(AI\s*)?(產生的內容可能不正確。?)?$")
+# 冊子（S9 註冊須知）：目錄「1. 註冊事項 P3-4」、每頁的小節標題「3-1.學籍確認」
+RE_PAGE_REF = re.compile(r"^P\s*\d+(\s*[-~]\s*\d+)?$")
+RE_TOC_ITEM = re.compile(r"^(\d{1,2})\.\s*(\S.*)?$")
+RE_SECTION = re.compile(r"^(\d{1,2}(?:-\d{1,2})?)\.\s*(\S.{0,40})$")
 SENTENCE_END = ("。", ":", ";", "!", "?")
 
 SCHOOL_MEETINGS = ("行政會議", "教務會議", "學生事務會議", "學務會議", "校務會議")
@@ -88,7 +108,7 @@ def parse_date(text: str):
     m = RE_ROC_YMD.search(text)
     if m:
         return roc_to_iso(*m.groups())
-    m = RE_ROC_DOT.match(text.strip())
+    m = RE_ROC_DOT.match(re.sub(r"^(中華民國|教育部)\s*", "", text.strip()))
     if m:
         return roc_to_iso(*m.groups())
     return None
@@ -105,6 +125,10 @@ def parse_term(text: str):
 
 def strip_school(name: str) -> str:
     return re.sub(r"^輔仁大學", "", name).strip()
+
+
+def nospace(s: str) -> str:
+    return re.sub(r"\s+", "", s or "")
 
 
 def has_punct(s: str) -> bool:
@@ -151,15 +175,30 @@ def read_lines(source, filename: str) -> list:
 
 
 def clean_lines(raw: list) -> list:
-    """NFKC、去頭尾空白、去空行、去頁碼行；遇到對照表就停"""
-    out = []
+    """NFKC、去頭尾空白、去空行、去頁碼行、去 Word 的圖片替代文字；遇到對照表就停"""
+    lines = []
     for page, line in raw:
         s = nfkc(line).strip()
         if not s or RE_PAGE_NO.match(s):
             continue
         if RE_TABLE_HEAD.search(s) or s in ("修正條文", "修正規定"):
             break
-        out.append((page, s))
+        lines.append((page, s))
+    out, i = [], 0
+    while i < len(lines):
+        if RE_ALT_START.match(lines[i][1]):
+            # 「一張含有 …」到「…的圖片」（最多 6 行），後面接著的「AI」「產生的內容可能不正確。」也拿掉
+            end = next((j for j in range(i, min(i + 6, len(lines))) if "圖片" in lines[j][1]), None)
+            if end is not None:
+                i = end + 1
+                while i < len(lines) and i <= end + 2 and RE_ALT_AI.match(lines[i][1]):
+                    i += 1
+                continue
+        if re.fullmatch(r"AI\s*產生的內容可能不正確。?", lines[i][1]):
+            i += 1
+            continue
+        out.append(lines[i])
+        i += 1
     return out
 
 
@@ -181,7 +220,7 @@ def find_headings(lines: list) -> list:
         m = RE_CHAPTER.match(lines[i][1])
         n = cn_to_int(m.group(1))
         if n > last_ch:
-            marks[i] = ("chapter", n, f"第{m.group(1)}章", m.group(2).strip())
+            marks[i] = ("chapter", n, f"第{nospace(m.group(1))}章", m.group(2).strip())
             last_ch = n
 
     # 條：有「第X條」就照條切；條號必須遞增，避免把行首的引用當新條
@@ -193,7 +232,7 @@ def find_headings(lines: list) -> list:
             if m and marks[i] is None:
                 n = cn_to_int(m.group(1))
                 if n > last:
-                    marks[i] = ("article", n, f"第{m.group(1)}條", m.group(2).strip())
+                    marks[i] = ("article", n, f"第{nospace(m.group(1))}條", m.group(2).strip())
                     last = n
         return marks
 
@@ -241,11 +280,9 @@ def split_passages(lines: list, marks: list, signature_idx=None) -> tuple:
     header = [s for _, s in lines[:first]]
     has_chapters = any(m and m[0] == "chapter" for m in marks)
     pre_section = None                                   # S4：章之前的「編印說明」
-    if has_chapters:
-        for s in reversed(header):
-            if len(s) <= 8 and not has_punct(s):
-                pre_section = s
-                break
+    # 只看第一個點前面緊接的那一行，而且不能是標題（R10 學則：標題「輔仁大學學則」也很短，不能被當成小節名稱）
+    if has_chapters and len(header) > 1 and len(header[-1]) <= 8 and not has_punct(header[-1]):
+        pre_section = header[-1]
 
     passages, cur, chapter = [], None, None
     for i in range(first, len(lines)):
@@ -284,11 +321,90 @@ def split_passages(lines: list, marks: list, signature_idx=None) -> tuple:
     return header, out
 
 
+def _toc(lines: list):
+    """冊子的目錄：「N. 標題」（或「N.」下一行才是標題）後面幾行內接著頁碼「P3-4」。
+    回傳 ({N: 標題}, 目錄所在的行號集合)；不是這種目錄回傳 ({}, set())"""
+    toc, rows = {}, set()
+    for i, (_, s) in enumerate(lines):
+        if not RE_PAGE_REF.match(s):
+            continue
+        rows.add(i)
+        for j in range(i - 1, max(-1, i - 4), -1):
+            m = RE_TOC_ITEM.match(lines[j][1])
+            if m:
+                title = m.group(2) or (lines[j + 1][1] if j + 1 < i else "")
+                toc.setdefault(int(m.group(1)), nospace(title))
+                rows.update(range(j, i))
+                break
+    if len(toc) < 3:
+        return {}, set()
+    first, last = min(rows), max(rows)
+    rows = set(range(first, last + 1))
+    for i in range(last + 1, min(last + 3, len(lines))):   # 目錄後面的「註冊須知目錄」
+        if lines[i][1].endswith("目錄") and len(lines[i][1]) <= 12:
+            rows.add(i)
+    return toc, rows
+
+
+def split_booklet(lines: list):
+    """冊子（每頁一個小節，例如 S9 註冊須知）：有目錄，而且至少 3 頁有跟目錄對得上的小節標題「3-1.學籍確認」。
+    小節標題在 PDF 抽出來的文字裡不一定在頁首，所以整頁都算那個小節；沒有小節標題的頁接在前一節後面。
+    位置用冊子自己的編號和標題：「3-1 學籍確認」。不是冊子回傳 None"""
+    toc, toc_rows = _toc(lines)
+    if not toc:
+        return None
+    heading = {}                                    # 頁碼 → (行號, 位置)
+    for i, (page, s) in enumerate(lines):
+        if i in toc_rows or page in heading or page is None:
+            continue
+        m = RE_SECTION.match(s)
+        if not m:
+            continue
+        title = nospace(m.group(2))
+        want = toc.get(int(m.group(1).split("-")[0]))
+        if want and title[:2] == want[:2]:          # 標題開頭跟目錄同一節（「2-1.已服役者」這種清單項目對不上）
+            heading[page] = (i, f"{m.group(1)} {m.group(2).strip()}")
+    if len(heading) < 3:
+        return None
+    first_page = min(heading)
+    start = min(toc_rows)
+    header = [s for _, s in lines[:start]]
+    intro = [(p, s) for i, (p, s) in enumerate(lines[start:], start)
+             if i not in toc_rows and (p or 0) < first_page]
+    passages, cur, seen = [], None, {}
+    if intro:
+        name = intro[0][1] if len(intro[0][1]) <= 30 and not has_punct(intro[0][1]) else "開頭說明"
+        cur = {"location": name, "parts": [s for _, s in intro[1:]] if name != "開頭說明" else [s for _, s in intro],
+               "page": intro[0][0]}
+        passages.append(cur)
+    for i, (page, s) in enumerate(lines):
+        if i in toc_rows or (page or 0) < first_page:
+            continue
+        if page in heading and (cur is None or cur.get("_page") != page):
+            loc = heading[page][1]
+            seen[loc] = seen.get(loc, 0) + 1
+            if seen[loc] > 1:
+                loc = f"{loc}（{seen[loc]}）"
+            cur = {"location": loc, "parts": [], "page": page, "_page": page}
+            passages.append(cur)
+        if i == heading.get(page, (None,))[0]:
+            continue                                # 小節標題本身已經放在位置裡
+        cur["parts"].append(s)
+    out = [{"location": HEADER_LOCATION, "text": "\n".join(header), "page": lines[0][0], "kind": "header"}] if header else []
+    for p in passages:
+        text = join_text(p["parts"])
+        if text.strip():
+            out.append({"location": p["location"], "text": text, "page": p["page"], "kind": "body"})
+    return header, out
+
+
 # ======================================================================
 # 3. 從內文抓標題、日期、發文單位、效力層級
 # ======================================================================
 def extract_title(header: list):
-    """有「主旨:」就用主旨全文（公告類），否則用第一行"""
+    """有「主旨:」就用主旨全文（公告類），否則用第一行。
+    第一行是「附件一」這類標記就跳過（R20）；第一行只有校名、標題被拆成好幾行（S9「輔仁大學／115學年度第1學期／註冊須知」）就接起來"""
+    header = [s for s in header if not RE_ATTACHMENT.match(s)]
     for i, s in enumerate(header):
         m = RE_LABEL.match(s)
         if m and m.group(1) == "主旨":
@@ -298,11 +414,43 @@ def extract_title(header: list):
                     break
                 parts.append(t)
             return "".join(parts).strip() or None
-    return header[0] if header else None
+    if not header:
+        return None
+    if re.fullmatch(r"(天主教)?輔仁大學", header[0]):
+        parts = [header[0]]
+        for t in header[1:4]:
+            if len(t) > 20 or has_punct(t) or RE_TOC_ITEM.match(t) or RE_LABEL.match(t) or RE_REVISION_END.search(t):
+                break
+            parts.append(t)
+        return "".join(parts)
+    return header[0]
+
+
+def title_department(title):
+    """標題開頭是系所名稱（「輔仁大學資訊管理學系修業規則」）→ 這是那個系所自己的規定，回傳系所名稱"""
+    m = re.match(r"^([一-鿿]{1,10}?(?:學系|研究所|學位學程))", nospace(strip_school(title or "")))
+    return m.group(1) if m else None
+
+
+def extract_applies_to(title):
+    """從標題抓適用對象：{"department": 系所或 None, "entry_years": {"from": 111, "to": 111} 或 None}。
+    「適用111學年入學新生」→ 111～111；「114學年度入學生起適用」→ 114～（to 是 None）。都沒有就回傳 None"""
+    t = nospace(title or "")
+    years = None
+    for pat, kind in RE_ENTRY:
+        m = pat.search(t)
+        if m:
+            a = int(m.group(1))
+            years = {"from": a, "to": int(m.group(2)) if kind == "range" else (a if kind == "one" else None)}
+            break
+    dept = title_department(title)
+    if not dept and not years:
+        return None
+    return {"department": dept, "entry_years": years}
 
 
 def extract_dates(header: list) -> dict:
-    """回傳 {date, term, date_text, revision_line}
+    """回傳 {date, term, date_text, revision_line（最後一個有寫會議的修訂紀錄，抓發文單位用）}
     - 有「發文日期／發布日期／出版日期」標籤：用那一行；term 不從主旨抓（主旨的學年度是適用學期）
     - 否則用修訂紀錄的最後一行（第一行最舊）；「依據:」裡引用的其他規定日期不算"""
     for s in header:
@@ -312,7 +460,9 @@ def extract_dates(header: list) -> dict:
     revisions = [s for s in header if RE_REVISION.match(s) and RE_REVISION_END.search(s)]
     if revisions:
         last = revisions[-1]
-        return {"date": parse_date(last), "term": parse_term(last), "date_text": last, "revision_line": last}
+        # 發文單位要用有寫會議的那一行：最後一行可能是「教育部…函同意備查」（R19），會議在前一行
+        meeting_line = next((r for r in reversed(revisions) if RE_MEETING.search(r)), None)
+        return {"date": parse_date(last), "term": parse_term(last), "date_text": last, "revision_line": meeting_line}
     return {"date": None, "term": None, "date_text": None, "revision_line": None}
 
 
@@ -339,6 +489,13 @@ def extract_issuer(header: list, title, revision_line, signature):
             return strip_school(m.group(1)), None
     if signature:
         return signature, None
+    meeting = None
+    if revision_line:
+        m = RE_MEETING.search(revision_line)
+        meeting = m.group(1) if m else None
+    dept = title_department(title)
+    if dept:                                   # 系所自己的規定（修業規則）：教務會議只是核備，發文單位是系所
+        return dept, meeting
     if revision_line:
         m = RE_MEETING.search(revision_line)
         if m:
@@ -351,19 +508,22 @@ def extract_issuer(header: list, title, revision_line, signature):
     return None, None
 
 
-def decide_level(issuer, meeting):
-    """效力層級只能是 校規／處室／系所／系學會；判斷不出來填 None"""
+def decide_level(issuer, meeting, moe_filed=False):
+    """效力層級只能是 校規／處室／系所／系學會；判斷不出來填 None。
+    moe_filed：修訂紀錄寫「報教育部備查／核定」（學則）。只有全校層級的規定才要報教育部，所以算校規（發文單位內文沒寫，維持 None）"""
     if not issuer:
-        return None
+        return "校規" if moe_filed else None
     if "學會" in issuer:
         return "系學會"
     if meeting in DEPT_MEETINGS or re.search(r"(學系|研究所|學位學程)$", issuer):
         return "系所"
     if issuer in SCHOOL_MEETINGS or (meeting and meeting.removeprefix("臨時") in SCHOOL_MEETINGS):
         return "校規"
+    if meeting and re.search(r"委員會(會議)?$", meeting) and not RE_DEPT.search(meeting):
+        return "校規"                          # 校級委員會（R21 學生就學獎補助基金管理委員會會議）
     if re.search(r"(處|中心|組|室)$", issuer):
         return "處室"
-    return None
+    return "校規" if moe_filed else None
 
 
 # ======================================================================
@@ -386,9 +546,13 @@ def parse_document(source, filename: str = None, doc_id: str = None) -> dict:
     lines = clean_lines(read_lines(source, file))
     if not lines:
         raise ValueError(f"{file} 讀不到任何文字（可能是掃描圖檔）")
-    marks = find_headings(lines)
-    sig_idx, signature = find_signature(lines, marks)
-    header, passages = split_passages(lines, marks, sig_idx)
+    booklet = split_booklet(lines)
+    if booklet:
+        (header, passages), signature = booklet, None
+    else:
+        marks = find_headings(lines)
+        sig_idx, signature = find_signature(lines, marks)
+        header, passages = split_passages(lines, marks, sig_idx)
 
     title = extract_title(header)
     dates = extract_dates(header)
@@ -397,8 +561,10 @@ def parse_document(source, filename: str = None, doc_id: str = None) -> dict:
 
     document = {
         "doc_id": doc_id, "file": file, "title": title, "issuer": issuer,
-        "level": decide_level(issuer, meeting),
+        "level": decide_level(issuer, meeting, moe_filed=any(RE_MOE.match(s) for s in header)),
         "date": dates["date"], "term": dates["term"], "date_text": dates["date_text"],
         "injection_detected": bool(injection_quotes),
     }
-    return {"document": document, "passages": passages, "injection_quotes": injection_quotes}
+    # applies_to 不放進 document：document 要跟《後端回傳格式》的 documents 一模一樣（9 個欄位）
+    return {"document": document, "passages": passages, "injection_quotes": injection_quotes,
+            "applies_to": extract_applies_to(title)}

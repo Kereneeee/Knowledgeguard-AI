@@ -116,11 +116,12 @@ def test_pair_count_bounded(P):
 
 # ---------------- Version Date Compare ----------------
 def test_version_compare_matches_compare_docs(P):
-    # 判斷結果跟珮君的 compare_docs 完全一樣（只多了說明），14 份兩兩都比
+    # 判斷結果跟珮君的 compare_docs 完全一樣（只多了說明和 different_cohort），文件庫每份兩兩都比
     for a, b in itertools.permutations(sorted(P), 2):
         da, db = P[a]["document"], P[b]["document"]
         mine, theirs = version_date_compare(da, db), compare_docs(da, db)
-        assert list(mine) == ["same_title", "newer", "higher", "notes"]
+        assert list(mine) == ["same_title", "newer", "higher", "notes", "different_cohort"]
+        assert mine["different_cohort"] is False                         # 沒給 applies_to：不會是 True
         assert {k: mine[k] for k in ("same_title", "newer", "higher")} == {k: theirs[k] for k in ("same_title", "newer", "higher")}
         assert all(n in mine["notes"] for n in theirs["notes"])
 
@@ -136,6 +137,21 @@ def test_version_compare_notes(P):
     assert any("2018-11-29" in n and "2024-11-21" in n for n in c["notes"]) and any("效力層級相同" in n for n in c["notes"])
     c = version_date_compare(d["S7"], d["R2"])
     assert any("S7 沒有日期" in n for n in c["notes"]) and c["higher"] == "R2"
+
+
+def test_version_compare_different_cohort(P):
+    # R25、R26：compare_docs 判成標題相同（拿掉結尾括號比），但適用不同入學年度，同時有效、不是新舊版
+    d = {c: r["document"] for c, r in P.items()}
+    c = version_date_compare(d["R25"], d["R26"], P["R25"]["applies_to"], P["R26"]["applies_to"])
+    assert c["same_title"] and c["newer"] == "R26"                     # 跟 compare_docs 一樣
+    assert c["different_cohort"] is True
+    assert any("適用的入學年度不同（R25：111 學年度入學；R26：113 學年度入學）" in n and "不能判 Outdated" in n
+               for n in c["notes"])
+    assert not any("是同一份規定的不同版本" in n for n in c["notes"])
+    c = version_date_compare(d["R26"], d["R30"], P["R26"]["applies_to"], P["R30"]["applies_to"])
+    assert not c["same_title"] and c["different_cohort"] is True and any("114 學年度以後入學" in n for n in c["notes"])
+    c = version_date_compare(d["R1"], d["R2"], P["R1"]["applies_to"], P["R2"]["applies_to"])
+    assert c["different_cohort"] is False and any("是同一份規定的不同版本" in n for n in c["notes"])
 
 
 # ---------------- Rule Extraction（假的 AI） ----------------
@@ -234,7 +250,7 @@ def test_prompt_field_definitions():
                   "value：要求的內容", "approver：誰核准、核定或受理", "scope", "同樣的句子一定拆成同樣的欄位"]:
         assert words in p, words
     example = p.split("【範例】")[1].split("【topics】")[0]
-    assert all(code not in example for code in PDFS), "範例要用虛構的段落，不能用 14 份文件的原文"
+    assert all(code not in example for code in PDFS), "範例要用虛構的段落，不能用文件庫的原文"
 
 
 def test_label_situation_becomes_null():
@@ -470,13 +486,21 @@ def test_every_pair_has_context_field(P):
             assert x["a"]["context"] == [] and x["b"]["context"] == []      # 這幾份沒有同文件的例外條款
 
 
-def test_exception_links_only_s4_in_corpus(P):
-    # 一般規則套在 14 份文件：引用別份規定（學則第十一條、請假規則第五條、獎懲辦法第三章）、
+def test_exception_links_in_corpus(P):
+    # 一般規則套在整個文件庫：引用別份規定（學則第十一條、請假規則第五條、獎懲辦法第三章）、
     # 同一條裡的項款（前項、第一項）、段內但書（不在此限）都不算
     found = {c: find_links(d) for c, d in P.items() if find_links(d)}
-    assert list(found) == ["S4"]
+    assert sorted(found) == ["R10", "R17", "R27", "S4"]
     assert found["S4"] == [{"clause": "第九章第三點", "same_chapter": ["第九章第一點", "第九章第二點"],
                             "targets": ["第二章第二點"]}]
+    # 「不受第X條之限制」「前條…於本條準用之」：同一份文件裡的例外條款
+    by_clause = {(c, x["clause"]): x["targets"] for c, xs in found.items() for x in xs}
+    assert by_clause[("R17", "第十二條")] == ["第三條", "第四條"]
+    assert by_clause[("R27", "第十五條")] == ["第三條"]
+    assert {"第九條", "第十一條", "第二十二條"} <= set(by_clause[("R10", "第七十四條")])
+    assert ("R10", "第三十七條") in by_clause
+    # 已知誤判（P2，還沒修）：R10 第九條「除…外」只是一般的引用句，不是例外條款
+    assert ("R10", "第九條") in by_clause
 
 
 def test_exception_links_general_rule():

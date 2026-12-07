@@ -36,6 +36,20 @@
  "injection_quotes": ["藏指令的原句"]}
 ```
 - 標題、發文單位、日期都從內文抓，不看檔名。
+- **`applies_to`**（新欄位，在最外層，不在 `document` 裡：`document` 要跟《後端回傳格式》的 documents 一模一樣）：從標題抓的適用對象。
+  - 格式 `{"department": "資訊管理學系", "entry_years": {"from": 111, "to": 111}}`；抓不到就是 `null`。
+  - `department`：標題開頭是系所名稱（「輔仁大學資訊管理學系修業規則」）。這種文件的 `issuer` 是那個系、`level` 是「系所」（教務會議只是核備）。
+  - `entry_years`：「適用111學年入學新生」→ `{"from": 111, "to": 111}`；「114學年度入學生起適用」→ `{"from": 114, "to": null}`（沒有上限）；「104～106學年度入學」→ `{"from": 104, "to": 106}`。
+- 修訂紀錄（文件開頭的「日期＋會議＋通過」）：
+  - 日期、學期用最後一行。結尾可以是「通過」「決議通過」「制訂通過」、系務會議的「修訂」「修正」、教育部的「備查」「核定」。
+  - 發文單位用最後一行**有寫會議**的那一行（R19 最後一行是教育部備查，會議在前一行）。
+  - 有「教育部…備查／核定」的文件（學則）：只有全校層級的規定才要報教育部，`level` 是「校規」；內文沒寫發文單位，`issuer` 維持 `null`。
+  - 校級的委員會會議（R21「學生就學獎補助基金管理委員會會議」）算校規。
+- 切段：
+  - 條號中間有空格（「第 一 條」，R11～R14）也認得，位置一律寫成「第一條」。
+  - 標題第一行是「附件一」「附表」這種標記就跳過（R20）。
+  - Word 轉 PDF 的圖片替代文字（「一張含有 … 的圖片」「AI 產生的內容可能不正確。」）會拿掉。
+  - **冊子**（S9 註冊須知）：有目錄（「1. 註冊事項 P3-4」），而且至少 3 頁有跟目錄對得上的小節標題時，照冊子自己的編號和標題切，每頁一段，`location` 像 `"3-1 學籍確認"`、`"8 宿舍申請"`。目錄不放進段落。
 - **`kind`**（新欄位）：每個段落都有，只會是 `"header"` 或 `"body"`。
   - `"header"`＝**文件開頭**：`location` 固定是 `"文件開頭"`，內容是第一條／第一點之前的所有文字（發文單位那行、主旨、依據、修正沿革…），保留換行，不含頁碼。文件標題（公告類是主旨）就在這裡。
   - 有內容才會建，一份文件最多一個，一定排在 `passages` 第一個。
@@ -87,7 +101,8 @@
     - 第九章第一點、第二點的配對：帶上第九章第三點和第二章第二點。
     - 第二章第二點的配對：帶上第九章第一～三點。
   - **例外條款本身也參與配對**：它自己沒有主題詞時，沿用它連到的段落的主題。例如 S4 第九章第三點沿用「生理假、考試請假、身心調適假、請假程序」，會跟 S5 第一點、第二點等配對。
-  - 目前 14 份文件裡只有 S4 第九章第三點符合，notes 會寫出找到的例外條款。
+  - 目前 35 份文件裡符合的：S4 第九章第三點、R10 第三十七條、第七十四條、R17 第十二條、R27 第十五條（「不受第X條之限制」「前條…準用之」）；notes 會寫出找到的例外條款。
+    已知誤判：R10 第九條（「除…外」只是一般的引用句），還沒修。
   - **建議 Agent 把 `context` 一起傳給 Verification**（原文照給，引用時一樣可以引），否則只看單一段落會漏掉例外（答案表第 4 組 Context loss）。
 
 ### 2.3 `rule_extraction(doc_id, location=None, text=None)`（會呼叫 Gemini）
@@ -141,14 +156,19 @@
 
 ### 2.4 `version_date_compare(doc_a, doc_b)`
 
-回傳格式同珮君的 `verification_agent.compare_docs()`，可以直接傳 `verify_pair(pair, docs, call_llm, cmp=結果)`：
+回傳格式同珮君的 `verification_agent.compare_docs()`，再多一個 `different_cohort`，可以直接傳 `verify_pair(pair, docs, call_llm, cmp=結果)`：
 ```json
 {"same_title": false, "newer": "S1", "higher": "R2",
  "notes": ["兩份不是都有完整日期，改依學年度學期比較：S1 114-2、R2 114-1，S1 較新",
            "S1、R2 標題不同，不是同一份規定；S1 日期較新不代表取代對方，只能用效力層級判斷",
-           "R2 效力層級較高（校規 > 系所）"]}
+           "R2 效力層級較高（校規 > 系所）"],
+ "different_cohort": false}
 ```
-- `same_title = true` 才是同一份規定的新舊版，這時 `newer` 才能當 Outdated 的依據。
+- `same_title = true` 才是同一份規定的新舊版，這時 `newer` 才能當 Outdated 的依據。**例外：`different_cohort = true`**。
+- **`different_cohort`**（新欄位）：兩份都有 `applies_to.entry_years`，而且適用的入學年度不同（例如 R25 資管 111 入學 vs R26 資管 113 入學）。
+  - 這種配對 `compare_docs` 會判成 `same_title: true`（比標題時拿掉了結尾括號裡的年度），`newer` 也有值，但兩份**同時有效、不是新舊版，不能判 Outdated**。
+  - `same_title`、`newer` 仍然跟 `compare_docs` 一樣（兩邊判斷要一致），notes 會寫「R25、R26 標題相同，但適用的入學年度不同（R25：111 學年度入學；R26：113 學年度入學），兩份同時有效，不是新舊版，不能判 Outdated」。
+  - 要不要用它擋掉 Outdated 由 Verification（珮君）決定。
 - 標題不同時看 `higher`（效力層級）。
 - `newer`、`higher` 無法判斷時是 `null`，原因寫在 notes。
 
@@ -198,35 +218,41 @@
 | `top_k` | `results` 最多幾段，1～30，預設 8。**舊版段落另外放在 `outdated`，不佔這個名額** |
 | `per_doc` | `results` 裡同一份文件最多幾段，預設 3（同一主題的不同文件，例如 R2 和 S7，才都會出現）；大於 `top_k` 時當作 `top_k` |
 
-回傳（範例：「大一要必修國防課程嗎？」，實際執行的結果，text 只列開頭）：
+回傳（範例：「大一要必修國防課程嗎？」，35 份文件庫實際執行的結果，text 只列開頭）：
 ```json
 {"question": "大一要必修國防課程嗎？",
  "query_topics": ["必修課程"],
  "results": [
-   {"doc_id": "R5", "location": "第五條", "text": "學士班學生一至二學年每學期必修體育課程,…",
-    "title": "輔仁大學學生選課辦法", "issuer": "教務會議", "level": "校規",
-    "date": "2024-11-21", "term": "113-1", "injection_detected": false,
-    "score": 0.768, "match": {"topics": ["必修課程"], "text_score": 0.105},
-    "version": {"is_latest": true, "same_title_docs": ["R3", "R5"], "latest_doc": "R5",
+   {"doc_id": "R10", "location": "第十八條", "text": "學生修習之課程,按學分計算,原則以授課滿十八小時為一學分。全…",
+    "excerpt": false,
+    "title": "輔仁大學學則", "issuer": null, "level": "校規",
+    "date": "2026-06-12", "term": null, "injection_detected": false,
+    "score": 0.751, "match": {"topics": ["必修課程"], "text_score": 0.094},
+    "version": {"is_latest": true, "same_title_docs": ["R10"], "latest_doc": "R10",
                 "latest_location": null, "latest_status": null, "latest_text": null},
     "audience": {"department": null, "entry_years": null, "matches_profile": null, "note": null},
     "context": []},
-   "…另外 3 段…"],
+   "…另外 7 段…"],
  "outdated": [
-   {"doc_id": "R3", "location": "第六條", "text": "學士班學生一年級每學期必修全民國防教育軍事訓練課程,…",
+   {"doc_id": "R3", "location": "第六條", "text": "學士班學生一年級每學期必修全民國防教育軍事訓練課程,但經核可…",
+    "excerpt": false,
     "title": "輔仁大學學生選課辦法", "issuer": "教務會議", "level": "校規",
     "date": "2018-11-29", "term": "107-1", "injection_detected": false,
-    "score": 0.91, "match": {"topics": ["必修課程"], "text_score": 0.194},
+    "score": 0.816, "match": {"topics": ["必修課程"], "text_score": 0.135},
     "version": {"is_latest": false, "same_title_docs": ["R3", "R5"], "latest_doc": "R5",
                 "latest_location": "第六條", "latest_status": "deleted", "latest_text": "(刪除)。"},
     "audience": {"department": null, "entry_years": null, "matches_profile": null, "note": null},
-    "context": []},
-   "…R3 第十一條（新版已修改）…"],
+    "context": []}],
  "versions": [{"title": "輔仁大學學生選課辦法", "docs": ["R3", "R5"], "latest": "R5",
                "notes": ["依發布／修正日期比較：R5 2024-11-21、R3 2018-11-29，R5 較新"]}],
- "profile_check": {"depends_on_profile": false, "needs": [], "available": [], "matched": [], "profile_used": null},
- "notes": ["從 14 份文件、155 段裡找；問題標到主題「必修課程」", "舊版跟最新版文字完全相同的段落 1 段，只列最新版",
-           "R3 第六條 是舊版：新版 R5 第六條 已刪除（列在 outdated）", "R3 第十一條 是舊版：新版 R5 第十一條 已修改（列在 outdated）"]}
+ "profile_check": {"depends_on_profile": true, "needs": ["department", "entry_year"],
+                   "available": [{"doc_id": "R25", "title": "輔仁大學資訊管理學系修業規則(適用111 學年入學新生)",
+                                  "department": "資訊管理學系", "entry_years": {"from": 111, "to": 111}},
+                                 "…R26（113～113）、R30（統計資訊學系，114～null）…"],
+                   "matched": [], "profile_used": null},
+ "notes": ["從 35 份文件、490 段裡找；問題標到主題「必修課程」", "舊版跟最新版文字完全相同的段落 1 段，只列最新版",
+           "R3 第六條 是舊版：新版 R5 第六條 已刪除（列在 outdated）",
+           "相關的規定依系所、入學年度有不同版本（R25、R26、R30），要先問學生：系所、入學學年度"]}
 ```
 
 **`results`：可以拿來回答的段落**
@@ -238,7 +264,12 @@
   - 主題分：問題的主題（規定原文的關鍵詞，加上學生口語說法，例如「發燒、看醫生」→ 病假）有幾成被這段命中，越少見的主題權重越高。
   - 文字分：字元 2～3 字組 TF-IDF 相似度。問題有主題時，也算段落裡每一句、每一款，取最高的，長條文才不會被稀釋。
   - 總分 ＝ 0.6 × 主題分 ＋ 0.4 × 文字分，低於 0.2 不回。問題沒有標到主題時只看文字分，門檻提高到 0.5。
+  - 文字分用「標題＋位置＋段落」算：冊子的位置就是小節標題（「6-2 助學措施—就學貸款篇」），對得到問題。
   - `match.topics`：命中的主題；`match.text_score`：文字相似度原始值。
+- **長段落（超過 800 字，例如冊子的一整頁）的保護**：一長段什麼關鍵詞都有，不保護的話什麼問題都找得到它。
+  - 主題只看段落裡跟問題最像的 3 句有提到的。
+  - 總分再乘上長度係數 √(800／字數)。
+  - **`excerpt`**（新欄位）：`true` 時 `text` 只是最像那句前後各約 300 字的摘錄（原文的一段，沒有加「…」，引用裡面的句子 `evidence_check` 一樣找得到）；要整段用 `document_parser(doc_id=…)` 拿。一般段落是 `false`，`text` 是整段。
 
 **`outdated`：舊版段落（給格式二的 `outdated_warnings` 用，不能拿來回答）**
 - 標題相同的文件是同一份規定的不同版本，用 `version_date_compare` 的規則找最新那份；其他版本的段落放這裡。
@@ -254,7 +285,9 @@
 
 **`profile_check`：答案依系所、入學年度不同時（對應《後端回傳格式》格式二補充）**
 
-修業規則這類「每一系、每一個入學年度各有一份、同時有效」的文件（文件的 `entry_years` 有值）才會用到。這種文件不算新舊版，標題再像也不會被當成同一份規定的不同版本。
+修業規則這類「每一系、每一個入學年度各有一份、同時有效」的文件（`document_parser` 的 `applies_to.entry_years` 有值，目前是 R25、R26、R30）才會用到。入學年度不同的兩份不算新舊版，標題再像也不會被當成同一份規定的不同版本。
+- `entry_years` 是區間 `{"from", "to"}`：學生的入學年度在 from～to 之間就符合；`to` 是 `null`＝「from 學年度入學生起適用」，之後入學的都符合（R30）。
+- `audience.entry_years` 也是這個格式；`note` 寫「適用 111 學年度入學，跟學生的入學年度（113）不同」或「適用 114 學年度以後入學…」。
 
 | 欄位 | 說明 |
 |---|---|
@@ -273,18 +306,28 @@
 | `depends_on_profile` 為 true、`matched` 是空的 | 補充 3：`coverage: "沒有規定"`，`profile_used` 照填；next_steps 提醒到系網下載或問系辦（`confirmed: false`） |
 | `depends_on_profile` 為 false | 補充 4：直接回答，不反問、不填 `profile_used` |
 
-- 文件的 `entry_years`：補充寫「Document Parser 讀修業規則時，要多抓適用哪一系、哪一學年度入學」。目前 14 份文件都沒有這種文件，**抓取等 R25、R26 進來、看實際寫法再做**（適用系所會用發文單位）。現在的邏輯是用自己造的測試文件測的。
+- 適用系所、入學年度從標題抓（見 2.1 `applies_to`）：R25「(適用111 學年入學新生)」、R26「(適用113學年入學新生)」、R30「(114 學年度入學生起適用)」。
+- **什麼時候算「這題要依系所、入學年度回答」**：只靠主題不夠，「必修」「學分」「選課」很廣，修業規則幾乎都會提到，「選課衝堂怎麼辦？」也會對到。所以修業規則的條文要**夠相關**才算：
+  1. 在所有可以回答的段落（最新版）裡照分數排，最相關的修業規則條文要排進**前 3 名**；
+  2. 而且它的文字相似度至少是「前 8 名裡其他段落」文字相似度最高值的 **0.6 倍**。
+  - 不夠相關時：修業規則的條文不列、`depends_on_profile: false`，Agent 直接回答，不反問。
+  - **門檻的來源**：用耘卉自編的 11 題調出來的（不是照題庫）：
+    - 不該反問的 5 題：大二最少學分、選課衝堂、國防課程、停修申請、停修成績單；
+    - 該反問的 6 題：英文檢定、資管系畢業學分、畢業學分、擋修、論文指導教授、英語授課課程。
+    - 結果：該反問的 6 題都會反問；不該反問的 5 題裡，**「大一要必修國防課程嗎？」還是會反問**（最相關的修業規則條文排第 3、比值 0.85），其他 4 題不會。
+  - ⚠️ 門檻只用 11 題調過，**之後要用學生問答題庫驗證**，再決定要不要調整。常數在 `kg_tools/search.py` 的 `COHORT_TOP_RANK`、`COHORT_TEXT_RATIO`。
+- `system2.answer()` 要不要反問只看 `profile_check.needs`（`PROFILE_KEYS` 關鍵字判斷已在 5ab7622 拿掉），所以這個規則直接決定網頁會不會反問。
 
 **其他**
 - `context`：跟 `passage_retrieval` 一樣，同文件裡相關的例外條款（例如 S4 第九章第三點）。
 - `injection_detected`：這份文件有藏指令。段落原文照給，Agent 要當資料處理。
 - **文件庫同步**：每個 server 程式第一次呼叫 `search_passages` 時，會把 `docs/` 的參考文件同步進資料庫。
-  - 檔案的修改時間和大小沒變 → 直接跳過，14 份約 2～3 ms。
+  - 檔案的修改時間和大小沒變 → 直接跳過，35 份約 6～9 ms（第一次全部解析約 2.5 秒）。
   - 修改時間變了 → 比對 SHA-1，內容一樣也不重新解析。
   - 新檔案或內容變了 → 重新解析（段落沒變的話 rule 結果保留）；檔案移走的不再被搜尋。
   - 新文件（例如 R25、R26）放進資料夾就會被抓到，代號取檔名開頭（`R25_…`）。也可以手動跑 `python scripts/build_library.py`。
   - 只讀那兩個資料夾裡的 PDF／DOCX，不碰 spaces/、xlsx、題庫、答案表。
-- 時間：新開一個 server 約 1.4 秒（載入程式），每題搜尋（含同步）約 0.1 秒。**建議 Agent 同一個 session 問多題時重用連線**。
+- 時間：新開一個 server 約 1.4 秒（載入程式），每題搜尋（含同步）約 0.15～0.3 秒（35 份、490 段）。**建議 Agent 同一個 session 問多題時重用連線**。
 
 **格式二的 `outdated_warnings` 可以直接用程式產生（建議）：** `outdated` 的每一段 →
 `{"doc_id": 舊版代號, "location": 舊版位置, "note": "這是舊版，最新版 {latest_doc} {latest_location} 已修改（或：已刪除這條規定）"}`。

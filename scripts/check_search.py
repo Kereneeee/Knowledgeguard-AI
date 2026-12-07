@@ -23,9 +23,10 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # (類別, 問題, 要找到的段落 [(代號, 位置)]；空的 list ＝ 文件庫沒有這方面的規定，結果要是空的)
 # 要找到的段落可以在 results（現行規定），舊版段落要在 outdated
+# 一項也可以是好幾個段落的 list：找到其中一個就算（兩份規定寫的是同一件事，例如學則第二十六條和請假規則第一條文字幾乎一樣）
 CASES = [
     ("請假", "請病假要附什麼證明？", [("R2", "第二條")]),
-    ("請假", "我感冒發燒三天沒去上課，事後可以補請假嗎？", [("R2", "第一條")]),
+    ("請假", "我感冒發燒三天沒去上課，事後可以補請假嗎？", [[("R2", "第一條"), ("R10", "第二十六條")]]),
     ("請假", "奶奶過世可以請喪假嗎？要附什麼？", [("R2", "第二條")]),
     ("請假", "生理假一個月可以請幾天？", [("R2", "第三條")]),
     ("公假", "代表學校參加比賽可以請公假嗎？", [("R2", "第五條")]),
@@ -59,11 +60,13 @@ def check(case, result):
     old = [(r["doc_id"], r["location"]) for r in result["outdated"]]
     if not want:
         return not got, "結果是空的" if not got else f"應該找不到，卻回了 {len(got)} 段"
-    miss = [w for w in want if w not in got and w not in old]
+    want = [w if isinstance(w, list) else [w] for w in want]
+    miss = [w for w in want if not any(x in got or x in old for x in w)]
     if miss:
-        return False, "沒找到 " + "、".join(f"{d} {l}" for d, l in miss)
+        return False, "沒找到 " + "、".join("或".join(f"{d} {l}" for d, l in w) for w in miss)
+    found = [next(x for x in w if x in got or x in old) for w in want]
     return True, "名次 " + "、".join(f"{d} {l} 第 {got.index((d, l)) + 1}" if (d, l) in got else f"{d} {l} 在 outdated"
-                                      for d, l in want)
+                                      for d, l in found)
 
 
 def main(argv):

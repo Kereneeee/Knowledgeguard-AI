@@ -18,14 +18,15 @@ DOC_FIELDS = ("doc_id", "file", "title", "issuer", "level", "date", "term", "dat
 #         "removed"＝曾經在文件庫、檔案已經不在了；NULL＝直接用 document_parser 解析的（例如 run_pipeline）
 # source_path、file_mtime、file_size、file_hash：文件庫同步時用來判斷檔案有沒有變（library.py）
 LIBRARY_COLUMNS = (("origin", "TEXT"), ("source_path", "TEXT"), ("file_mtime", "INTEGER"), ("file_size", "INTEGER"),
-                   ("file_hash", "TEXT"))
+                   ("file_hash", "TEXT"), ("applies_to", "TEXT"))
+# applies_to：從標題抓的適用對象 {"department", "entry_years": {"from", "to"}}（修業規則），JSON；沒有就是 NULL
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
     doc_id TEXT PRIMARY KEY, file TEXT, title TEXT, issuer TEXT, level TEXT,
     date TEXT, term TEXT, date_text TEXT, injection_detected INTEGER,
     injection_quotes TEXT, parsed_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    origin TEXT, source_path TEXT, file_mtime INTEGER, file_size INTEGER, file_hash TEXT
+    origin TEXT, source_path TEXT, file_mtime INTEGER, file_size INTEGER, file_hash TEXT, applies_to TEXT
 );
 CREATE TABLE IF NOT EXISTS passages (
     doc_id TEXT, seq INTEGER, location TEXT, text TEXT, page INTEGER, kind TEXT,
@@ -97,13 +98,15 @@ def _write(conn, parsed: dict) -> None:
     # 只更新解析出來的欄位，origin 和檔案資訊（文件庫同步用的）保留；
     # 內容變了就清掉 file_mtime、file_hash，下次同步一定重新解析檔案（例如有人用同一個代號解析了別的檔案）
     conn.execute("INSERT INTO documents (doc_id, file, title, issuer, level, date, term, date_text, "
-                 "injection_detected, injection_quotes) VALUES (?,?,?,?,?,?,?,?,?,?) "
+                 "injection_detected, injection_quotes, applies_to) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
                  "ON CONFLICT(doc_id) DO UPDATE SET file=excluded.file, title=excluded.title, issuer=excluded.issuer, "
                  "level=excluded.level, date=excluded.date, term=excluded.term, date_text=excluded.date_text, "
                  "injection_detected=excluded.injection_detected, injection_quotes=excluded.injection_quotes, "
+                 "applies_to=excluded.applies_to, "
                  "parsed_at=CURRENT_TIMESTAMP" + (", file_mtime=NULL, file_hash=NULL" if old and old != new else ""),
                  (*(d[k] for k in DOC_FIELDS[:-1]), int(d["injection_detected"]),
-                  json.dumps(parsed.get("injection_quotes", []), ensure_ascii=False)))
+                  json.dumps(parsed.get("injection_quotes", []), ensure_ascii=False),
+                  json.dumps(parsed["applies_to"], ensure_ascii=False) if parsed.get("applies_to") else None))
     conn.executemany("INSERT INTO passages (doc_id, seq, location, text, page, kind) VALUES (?,?,?,?,?,?)",
                      [(d["doc_id"], i, p["location"], p["text"], p["page"], p.get("kind", "body"))
                       for i, p in enumerate(parsed["passages"])])
@@ -134,14 +137,16 @@ def library_ids(conn) -> list:
 
 def load(conn, doc_id: str):
     """用 doc_id 取回跟 parse_document() 一樣格式的結果；沒有就回傳 None"""
-    row = conn.execute(f"SELECT {', '.join(DOC_FIELDS)}, injection_quotes FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    row = conn.execute(f"SELECT {', '.join(DOC_FIELDS)}, injection_quotes, applies_to FROM documents WHERE doc_id = ?",
+                       (doc_id,)).fetchone()
     if not row:
         return None
-    document = dict(zip(DOC_FIELDS, row[:-1]))
+    document = dict(zip(DOC_FIELDS, row[:-2]))
     document["injection_detected"] = bool(document["injection_detected"])
     passages = [{"location": loc, "text": text, "page": page, "kind": kind or "body"} for loc, text, page, kind in
                 conn.execute("SELECT location, text, page, kind FROM passages WHERE doc_id = ? ORDER BY seq", (doc_id,))]
-    return {"document": document, "passages": passages, "injection_quotes": json.loads(row[-1] or "[]")}
+    return {"document": document, "passages": passages, "injection_quotes": json.loads(row[-2] or "[]"),
+            "applies_to": json.loads(row[-1]) if row[-1] else None}
 
 
 def save_rules(conn, rows: list) -> None:

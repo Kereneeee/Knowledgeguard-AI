@@ -8,6 +8,8 @@ KnowledgeGuard AI — Search Passages（MCP 工具 6，耘卉）
           越少段落有的主題權重越高（跟 passage_retrieval 的 topic_pairs 一樣）。
           段落的主題沿用 passage_retrieval.passage_topics：關鍵詞、AI 標的主題、標題的主題、例外條款連到的主題。
   文字分：問題和「標題＋段落」的字元 2～3 字組 TF-IDF 餘弦相似度，除以 TEXT_FULL 後最多算 1。
+  長段落（超過 LONG 字，例如冊子的一整頁）：一長段什麼關鍵詞都有，所以主題只看跟問題最像的 BEST_PIECES 句；
+          總分再乘上長度係數 √(LONG／字數)；回傳的 text 只給最像那句前後的摘錄（excerpt=true），不把整段塞給 AI。
           TF-IDF 自己算（算法同 scikit-learn 預設：sublinear tf、平滑 idf、L2 正規化），
           不 import scikit-learn：它要載入 2 秒，每開一次 MCP Server 都會多 2 秒。
           長條文（好幾款）整段算會被稀釋，所以問題有主題時也算段落裡每一句、每一款，取最高的。
@@ -23,7 +25,8 @@ KnowledgeGuard AI — Search Passages（MCP 工具 6，耘卉）
 適用對象（audience）：
   系所、系學會的文件，發文單位當成適用系所。學生給了系所、跟文件不同 → 不刪，排到後面，audience 標「不能當作答案」；
   學生沒給系所 → 不篩選。
-  入學年度（修業規則，例如 R25、R26）：文件的 document["entry_years"] 有值才算有限定（目前的文件都沒有，等文件進來再做抓取）。
+  入學年度（修業規則，例如 R25、R26、R30）：document_parser 從標題抓的 applies_to.entry_years（{"from", "to"}，
+  to 是 null ＝「N 學年度入學生起適用」）有值才算有限定。
   這類文件（格式二補充）：profile 不齊 → 不回，profile_check.needs 列出要問的欄位（Agent 回 need_info）；
   系所或入學年度不符 → 不回（不能拿別的版本回答）；符合 → 回，profile_check.profile_used 給 Agent 填 profile_used。
 """
@@ -45,6 +48,14 @@ MIN_SCORE = 0.2
 NO_TOPIC_MIN_SCORE = 0.5   # 問題沒有標到主題時只看文字，門檻要高一點（文字相似度至少 0.125），不然「餐廳幾點開」也會找到一堆段落
 DEPT_LEVELS = ("系所", "系學會")
 MAX_OUTDATED = 10          # outdated（舊版段落）最多回幾段；不佔 top_k 的名額
+LONG = 800                 # 超過這個字數算長段落
+BEST_PIECES = 3            # 長段落的主題只看跟問題最像的幾句
+EXCERPT = 300              # 長段落回傳的摘錄：最像那句前後各約幾個字
+# 修業規則（依系所、入學年度各有一份）的條文要夠相關，這題才算「要先知道系所、入學年度」：
+# 最相關的那條要排進前 COHORT_TOP_RANK 名，而且文字相似度至少是前 TOP_K 名裡其他段落最高值的 COHORT_TEXT_RATIO 倍。
+# 門檻是用自編的 12 題調出來的（5 題不該反問、7 題該反問），之後要用學生問答題庫驗證
+COHORT_TOP_RANK = 3
+COHORT_TEXT_RATIO = 0.6
 
 # 學生問問題的口語說法 → 主題（一般用語，不是照題庫寫的）。topics.py 是給規定原文用的，這裡另外補問題常見的說法
 QUERY_HINTS = {
@@ -76,9 +87,31 @@ QUERY_HINTS = {
 SENTENCE = re.compile(r"[。;；]|\n|(?=[一二三四五六七八九十]+、)|(?=[(（][一二三四五六七八九十]+[)）])")
 
 
+def raw_pieces(text: str) -> list:
+    """段落切成句子和款（「一、」「(一)」開頭的）：[(原文, norm 過的)]，太短的不算"""
+    return [(s, n) for s in SENTENCE.split(text or "") if len(n := norm(s)) >= 6]
+
+
 def pieces(text: str) -> list:
-    """段落切成句子和款（「一、」「(一)」開頭的），太短的不算"""
-    return [x for x in (norm(s) for s in SENTENCE.split(text or "")) if len(x) >= 6]
+    return [n for _, n in raw_pieces(text)]
+
+
+def excerpt(text: str, best) -> tuple:
+    """長段落只回最像的那句前後各約 EXCERPT 字（盡量切在換行），回傳 (文字, 是不是摘錄)。
+    摘錄是原文的一段（沒有加「…」），evidence_check 引用摘錄裡的句子一樣對得到"""
+    if len(text) <= LONG or not best:
+        return text, False
+    pos = text.find(best)
+    if pos < 0:
+        return text, False
+    start, end = max(0, pos - EXCERPT), min(len(text), pos + len(best) + EXCERPT)
+    nl = text.find("\n", start, pos)
+    if start > 0 and nl >= 0 and nl - start < EXCERPT // 3:
+        start = nl + 1
+    nl = text.rfind("\n", pos + len(best), end)
+    if end < len(text) and nl >= 0 and end - nl < EXCERPT // 3:
+        end = nl
+    return text[start:end].strip(), True
 
 
 class Tfidf:
@@ -139,9 +172,33 @@ def same_dept(a, b) -> bool:
     return bool(ka and kb) and (ka == kb or (len(ka) >= 2 and len(kb) >= 2 and (ka in kb or kb in ka)))
 
 
+def _meta(parsed: dict) -> dict:
+    """document 加上 document_parser 的 applies_to（適用系所、入學年度）。applies_to 不在 document 裡，
+    因為 document 要跟《後端回傳格式》的 documents 一模一樣"""
+    return {**parsed["document"], "applies_to": parsed.get("applies_to")}
+
+
+def years_text(years: dict) -> str:
+    if years["to"] is None:
+        return f"{years['from']} 學年度以後入學"
+    if years["to"] == years["from"]:
+        return f"{years['from']} 學年度入學"
+    return f"{years['from']}～{years['to']} 學年度入學"
+
+
+def in_years(year, years: dict):
+    """入學年度在不在 {"from", "to"} 裡；年度不是數字回傳 None（無法判斷）"""
+    try:
+        y = int(str(year).strip())
+    except ValueError:
+        return None
+    return years["from"] <= y and (years["to"] is None or y <= years["to"])
+
+
 def _audience(doc: dict, profile: dict) -> dict:
-    dept = doc.get("issuer") if doc.get("level") in DEPT_LEVELS else None
-    years = doc.get("entry_years") or None
+    applies = doc.get("applies_to") or {}
+    dept = (doc.get("issuer") if doc.get("level") in DEPT_LEVELS else None) or applies.get("department")
+    years = applies.get("entry_years") or None
     want_dept, want_year = profile.get("department"), profile.get("entry_year")
     match, note = None, None
     if dept and want_dept:
@@ -149,10 +206,11 @@ def _audience(doc: dict, profile: dict) -> dict:
         if not match:
             note = f"適用{dept}，跟學生的系所（{want_dept}）不同，不能當作這位學生的答案"
     if years and want_year:
-        ok = str(want_year) in [str(y) for y in years]
-        match = ok if match is None else (match and ok)
-        if not ok:
-            note = f"適用 {'、'.join(map(str, years))} 學年度入學，跟學生的入學年度（{want_year}）不同"
+        ok = in_years(want_year, years)
+        if ok is not None:
+            match = ok if match is None else (match and ok)
+            if not ok:
+                note = f"適用 {years_text(years)}，跟學生的入學年度（{want_year}）不同"
     return {"department": dept, "entry_years": years, "matches_profile": match, "note": note}
 
 
@@ -187,8 +245,29 @@ def version_groups(docs: list) -> list:
 
 def _cohort_key(doc: dict):
     """修業規則每一個入學年度各有一份、同時有效：入學年度不同的兩份，標題再像也不是新舊版"""
-    years = doc.get("entry_years")
-    return tuple(sorted(map(str, years))) if years else None
+    years = (doc.get("applies_to") or {}).get("entry_years")
+    return (years["from"], years["to"]) if years else None
+
+
+def _is_cohort(parsed: dict) -> bool:
+    return bool((parsed.get("applies_to") or {}).get("entry_years"))
+
+
+def cohort_relevant(scored: list, version) -> bool:
+    """修業規則的條文跟這題夠不夠相關（夠才要依系所、入學年度回答，也才要反問學生）。
+    在所有可以回答的段落（最新版）裡照分數排：最相關的修業規則條文要排進前 COHORT_TOP_RANK 名，
+    而且它的文字相似度至少是「前 TOP_K 名裡其他段落」文字相似度最高值的 COHORT_TEXT_RATIO 倍
+    （只跟排在前面的比：排名很後面、主題不對但字面剛好很像的段落不算）。
+    只靠主題不夠：「必修」「學分」「選課」很廣，修業規則幾乎都提到，「選課衝堂怎麼辦？」也會對到"""
+    current = [(score, sim, _is_cohort(parsed)) for score, sim, _, parsed, p, _ in scored
+               if version(parsed["document"]["doc_id"], p["location"])["is_latest"] is not False]
+    current.sort(key=lambda x: -x[0])
+    rank = next((i for i, (_, _, c) in enumerate(current) if c), None)
+    if rank is None or rank >= COHORT_TOP_RANK:
+        return False
+    other = max((sim for _, sim, c in current[:TOP_K] if not c), default=0.0)
+    best = max(sim for _, sim, c in current if c)
+    return best >= COHORT_TEXT_RATIO * other
 
 
 def _old_version_status(old: dict, new: dict) -> dict:
@@ -243,25 +322,33 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
                 "notes": notes + ["文件庫是空的"]}
 
     # ---- 分數 ----
+    # 文字：標題＋位置＋段落。位置是冊子的小節標題時（「6-2 助學措施—就學貸款篇」）很有用；「第五條」這種每份都有，權重很低
+    tfidf = Tfidf([norm((parsed["document"].get("title") or "") + p["location"] + p["text"]) for parsed, p, _ in rows])
+    qv = tfidf.vector(norm(question))
+    text_sim = [Tfidf.cosine(qv, v) for v in tfidf.vectors]
+    # 每一句、每一款跟問題的相似度。問題有主題時，段落的文字分取「整段」和「最像的一句」較高的；
+    # 沒有主題時不用（短句的巧合字詞「餐廳」「畢業」分不出相關不相關）。長段落一定要算：主題和摘錄都看最像的句子
+    best_pieces = {}                                  # 第幾段 → [(相似度, 原文的那一句)]，相似度高的在前
+    for i, (_, p, _) in enumerate(rows):
+        if not q_topics and len(p["text"]) <= LONG:
+            continue
+        sims = sorted(((Tfidf.cosine(qv, tfidf.vector(n)), raw) for raw, n in raw_pieces(p["text"])), key=lambda x: -x[0])
+        best_pieces[i] = sims
+        if q_topics and sims:
+            text_sim[i] = max(text_sim[i], sims[0][0])
+    # 長段落：主題只留最像的幾句裡真的有提到的（一長段什麼關鍵詞都有）
+    for i, (parsed, p, ts) in enumerate(rows):
+        if len(p["text"]) > LONG:
+            near = [raw for sim, raw in best_pieces.get(i, [])[:BEST_PIECES] if sim > 0]
+            kw = {t for raw in near for t in keyword_topics(raw)}
+            rows[i] = (parsed, p, [t for t in ts if t in kw])
     df = {}
     for _, _, ts in rows:
         for t in ts:
             df[t] = df.get(t, 0) + 1
     weight = {t: math.log(1 + len(rows) / df.get(t, 0.5)) for t in q_topics}
-    tfidf = Tfidf([norm((parsed["document"].get("title") or "") + p["text"]) for parsed, p, _ in rows])
-    qv = tfidf.vector(norm(question))
-    text_sim = [Tfidf.cosine(qv, v) for v in tfidf.vectors]
-    # 每一句、每一款屬於第幾段。只在問題有主題時用：沒有主題時短句的巧合字詞（「餐廳」「畢業」）分不出相關不相關
-    owner, texts = [], []
-    for i, (_, p, _) in enumerate(rows if q_topics else []):
-        for piece in pieces(p["text"]):
-            owner.append(i)
-            texts.append(piece)
-    if texts:
-        for i, sim in zip(owner, (Tfidf.cosine(qv, tfidf.vector(t)) for t in texts)):
-            text_sim[i] = max(text_sim[i], sim)
     scored, threshold = [], MIN_SCORE if q_topics else NO_TOPIC_MIN_SCORE
-    for (parsed, p, ts), sim in zip(rows, text_sim):
+    for i, ((parsed, p, ts), sim) in enumerate(zip(rows, text_sim)):
         sim = float(sim)
         hit = [t for t in q_topics if t in ts]
         text_score = min(1.0, sim / TEXT_FULL)
@@ -270,11 +357,14 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
             score = TOPIC_WEIGHT * topic_score + (1 - TOPIC_WEIGHT) * text_score
         else:
             score = text_score
+        if len(p["text"]) > LONG:
+            score *= math.sqrt(LONG / len(p["text"]))   # 長度係數：越長的段落，同樣的分數越不可靠
         if score >= threshold:
-            scored.append((round(score, 3), round(sim, 3), hit, parsed, p))
+            top = best_pieces.get(i)
+            scored.append((round(score, 3), round(sim, 3), hit, parsed, p, top[0][1] if top else None))
 
     # ---- 新舊版 ----
-    groups = version_groups([d["document"] for d in docs])
+    groups = version_groups([_meta(d) for d in docs])
     by_id = {d["document"]["doc_id"]: d for d in docs}
     version_of, status_cache = {}, {}
     for g in groups:
@@ -300,13 +390,16 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
     # 修業規則這類依入學年度不同的文件（cohort）：profile 不齊不回、不符合的不回，整理在 profile_check
     results, outdated, same_as_latest, needs = [], [], 0, set()
     cohort_docs, matched, unmatched_cohort = {}, [], []
-    for score, sim, hit, parsed, p in scored:
-        d = parsed["document"]
+    cohort_used = cohort_relevant(scored, version)
+    for score, sim, hit, parsed, p, best in scored:
+        d = _meta(parsed)
         v = version(d["doc_id"], p["location"])
         if v["latest_status"] == "same":
             same_as_latest += 1
             continue
         aud = _audience(d, profile)
+        if aud["entry_years"] and not cohort_used:
+            continue                                    # 修業規則跟這題關係不大：不列、不用問系所
         if aud["entry_years"]:
             cohort_docs.setdefault(d["doc_id"], {"doc_id": d["doc_id"], "title": d.get("title"),
                                                  "department": aud["department"], "entry_years": aud["entry_years"]})
@@ -320,7 +413,8 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
                 continue
             if d["doc_id"] not in matched:
                 matched.append(d["doc_id"])
-        item = {"doc_id": d["doc_id"], "location": p["location"], "text": p["text"],
+        text, is_excerpt = excerpt(p["text"], best)
+        item = {"doc_id": d["doc_id"], "location": p["location"], "text": text, "excerpt": is_excerpt,
                 "title": d.get("title"), "issuer": d.get("issuer"), "level": d.get("level"),
                 "date": d.get("date"), "term": d.get("term"), "injection_detected": bool(d.get("injection_detected")),
                 "score": score, "match": {"topics": hit, "text_score": sim},
