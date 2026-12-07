@@ -3,7 +3,7 @@
 
 用法（PowerShell，先設定 API key，key 不要寫進任何檔案）：
     $env:GEMINI_API_KEY="你的key"
-    python scripts/run_rule_extraction.py                 跑全部 14 份
+    python scripts/run_rule_extraction.py                 跑文件庫全部（docs/ 底下每一份）
     python scripts/run_rule_extraction.py S1 R2 S6 R7     只跑指定的幾份
 
 輸出：

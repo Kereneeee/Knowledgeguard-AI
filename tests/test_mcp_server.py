@@ -108,13 +108,13 @@ def test_rule_extraction_returns_one_object(tmp_path, monkeypatch):
 
 
 def test_search_passages_over_stdio(tmp_path):
-    # 第一個 server 程式：第一次搜尋時把 docs/ 的 14 份參考文件同步進資料庫；網頁上傳的 D 號不在搜尋範圍
+    # 第一個 server 程式：第一次搜尋時把 docs/ 的參考文件同步進資料庫；網頁上傳的 D 號不在搜尋範圍
     db = str(tmp_path / "t.sqlite")
     q = {"question": "代表學校參加比賽可以請公假嗎？"}
     _, r = run_client(db, [
         ("document_parser", {"path": doc("S1")}),                            # 網頁上傳 → D1
         ("search_passages", q),
-        ("search_passages", {**q, "profile": {"department": "資訊管理學系", "entry_year": None}, "top_k": 10}),
+        ("search_passages", {**q, "profile": {"department": "資訊管理學系", "entry_year": None}, "top_k": 30}),
         ("search_passages", {"question": "  "}),
     ])
     assert all(len(x.content) == 1 for x in r)
@@ -123,7 +123,7 @@ def test_search_passages_over_stdio(tmp_path):
     assert all(x["doc_id"] != "D1" for x in first["results"] + first["outdated"])
     assert ("R1", "第五條") in [(x["doc_id"], x["location"]) for x in first["outdated"]]   # 舊版另外列
     assert first["profile_check"]["needs"] == []
-    assert any(n.startswith("文件庫同步：重新解析") for n in first["notes"])    # 第一次：14 份都解析
+    assert any(n.startswith("文件庫同步：重新解析") for n in first["notes"])    # 第一次：文件庫每份都解析
     assert "文件庫同步" not in " ".join(payload(r[2])["notes"])               # 同一個程式只同步一次
     s1 = [x for x in payload(r[2])["results"] if x["doc_id"] == "S1"]
     assert s1 and all(x["audience"]["matches_profile"] is False for x in s1)

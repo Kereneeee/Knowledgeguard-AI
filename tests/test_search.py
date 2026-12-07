@@ -22,7 +22,7 @@ check_search = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check_search)
 CASES = check_search.CASES
 
-RESULT_KEYS = ["doc_id", "location", "text", "title", "issuer", "level", "date", "term", "injection_detected",
+RESULT_KEYS = ["doc_id", "location", "text", "excerpt", "title", "issuer", "level", "date", "term", "injection_detected",
                "score", "match", "version", "audience", "context"]
 
 
@@ -147,7 +147,8 @@ def test_department_mismatch_demoted_not_removed(docs):
     plain = search(q, docs)
     assert by_loc(plain)[("S1", "第四點")]["audience"] == {"department": "體育學系", "entry_years": None,
                                                            "matches_profile": None, "note": None}   # 沒給系所：不篩選
-    r = search(q, docs, profile={"department": "資訊管理學系", "entry_year": None})
+    # 排到後面：文件多的時候會排出預設的前 8 名，用 top_k=30 看它還在
+    r = search(q, docs, profile={"department": "資訊管理學系", "entry_year": None}, top_k=30)
     s1 = by_loc(r)[("S1", "第四點")]                                    # 還在，只是排到後面
     assert s1["audience"]["matches_profile"] is False
     assert s1["audience"]["note"] == "適用體育學系，跟學生的系所（資訊管理學系）不同，不能當作這位學生的答案"
@@ -161,49 +162,106 @@ def test_department_mismatch_demoted_not_removed(docs):
     assert by_loc(r)[("S8", "第三點")]["audience"]["matches_profile"] is True   # 系學會的文件也算系所
 
 
-def _cohort_doc(doc_id, year, toeic, dept="資訊管理學系"):
-    # 自己造的「修業規則」測試文件（R25、R26 還沒進來）：document["entry_years"] 有值＝依入學年度不同。
-    # 標題故意只差括號裡的年度：compare_docs 比標題會拿掉結尾括號，但入學年度不同的修業規則不是新舊版
-    return {"document": {"doc_id": doc_id, "file": f"{doc_id}.pdf", "title": f"{dept}學士班修業規則（{year}學年度入學適用）",
-                         "issuer": dept, "level": "系所", "date": None, "term": None, "date_text": None,
-                         "injection_detected": False, "entry_years": [year]},
-            "passages": [{"location": "第三條", "text": f"學生於畢業前至少參加一次英語檢定考試,成績達 TOEIC {toeic} 分以上。",
-                          "page": 1, "kind": "body"}]}
-
-
 def test_entry_year_profile(docs):
-    # 對應《後端回傳格式》格式二補充的 1～4
-    lib = docs + [_cohort_doc("X111", "111", 750), _cohort_doc("X113", "113", 785)]
-    q = "畢業前要考英語檢定嗎？TOEIC 要幾分？"
-    avail = [{"doc_id": "X111", "title": "資訊管理學系學士班修業規則（111學年度入學適用）", "department": "資訊管理學系",
-              "entry_years": ["111"]},
-             {"doc_id": "X113", "title": "資訊管理學系學士班修業規則（113學年度入學適用）", "department": "資訊管理學系",
-              "entry_years": ["113"]}]
+    # 對應《後端回傳格式》格式二補充的 1～4，用真的修業規則：R25（資管 111 入學）、R26（資管 113）、R30（統資 114 以後入學）
+    q = "畢業前英文檢定要考到什麼程度？"
+    avail = [{"doc_id": "R25", "title": "輔仁大學資訊管理學系修業規則(適用111 學年入學新生)", "department": "資訊管理學系",
+              "entry_years": {"from": 111, "to": 111}},
+             {"doc_id": "R26", "title": "輔仁大學資訊管理學系修業規則(適用113學年入學新生)", "department": "資訊管理學系",
+              "entry_years": {"from": 113, "to": 113}},
+             {"doc_id": "R30", "title": "輔仁大學統計資訊學系修業規則 (114 學年度入學生起適用)", "department": "統計資訊學系",
+              "entry_years": {"from": 114, "to": None}}]
+    cohort = {"R25", "R26", "R30"}
     # 1. profile 不齊 → 要先問（need_info），修業規則的段落不回
-    r = search(q, lib)
+    r = search(q, docs)
     assert r["profile_check"] == {"depends_on_profile": True, "needs": ["department", "entry_year"], "available": avail,
                                   "matched": [], "profile_used": None}
-    assert not {"X111", "X113"} & {x["doc_id"] for x in r["results"] + r["outdated"]}
-    assert search(q, lib, profile={"department": "資訊管理學系"})["profile_check"]["needs"] == ["entry_year"]
+    assert not cohort & {x["doc_id"] for x in r["results"] + r["outdated"]}
+    assert search(q, docs, profile={"department": "資訊管理學系"})["profile_check"]["needs"] == ["entry_year"]
     # 2. profile 齊了、有那一版 → 只回那一版，profile_used 給 Agent 填
-    r = search(q, lib, profile={"department": "資訊管理學系", "entry_year": "113"})
-    got = [x["doc_id"] for x in r["results"]]
-    assert "X113" in got and "X111" not in got
-    assert r["profile_check"]["matched"] == ["X113"] and r["profile_check"]["needs"] == []
+    r = search(q, docs, profile={"department": "資訊管理學系", "entry_year": "113"})
+    assert {x["doc_id"] for x in r["results"]} & cohort == {"R26"} and ("R26", "第三條") in by_loc(r)
+    assert r["profile_check"]["matched"] == ["R26"] and r["profile_check"]["needs"] == []
     assert r["profile_check"]["profile_used"] == {"department": "資訊管理學系", "entry_year": "113"}
-    assert by_loc(r)[("X113", "第三條")]["audience"]["matches_profile"] is True
-    assert not any(set(g["docs"]) >= {"X111", "X113"} for g in r["versions"])   # 不同入學年度不是新舊版
-    assert any("X111 第三條 適用其他系所或入學年度，沒有列出" in n for n in r["notes"])
+    assert by_loc(r)[("R26", "第三條")]["audience"]["matches_profile"] is True
+    assert not any({"R25", "R26"} & set(g["docs"]) for g in r["versions"])       # 不同入學年度不是新舊版
+    assert any("R25 第三條" in n and "適用其他系所或入學年度，沒有列出" in n for n in r["notes"])
+    # 「114 學年度入學生起適用」沒有上限：115 入學也適用
+    r = search(q, docs, profile={"department": "統計資訊學系", "entry_year": 115})
+    assert {x["doc_id"] for x in r["results"]} & cohort == {"R30"} and r["profile_check"]["matched"] == ["R30"]
     # 3. 沒有那一系、那一年的版本 → 一段都不回，matched 是空的（coverage「沒有規定」）
-    for prof in ({"department": "資訊管理學系", "entry_year": "112"}, {"department": "其他系所", "entry_year": "113"}):
-        r = search(q, lib, profile=prof)
-        assert not {"X111", "X113"} & {x["doc_id"] for x in r["results"]}
+    for prof in ({"department": "資訊管理學系", "entry_year": "112"}, {"department": "統計資訊學系", "entry_year": "113"},
+                 {"department": "法律學系", "entry_year": "113"}):
+        r = search(q, docs, profile=prof)
+        assert not cohort & {x["doc_id"] for x in r["results"]}
         assert r["profile_check"]["depends_on_profile"] and r["profile_check"]["matched"] == []
         assert r["profile_check"]["profile_used"] == prof
         assert any("文件庫沒有適用" in n and "不能拿別的版本回答" in n for n in r["notes"])
     # 4. 答案不會因系所、年度不同的問題 → 不反問、不填 profile_used
-    r = search("請病假要附什麼證明？", lib, profile={"department": "資訊管理學系", "entry_year": "113"})
+    r = search("請病假要附什麼證明？", docs, profile={"department": "資訊管理學系", "entry_year": "113"})
     assert r["profile_check"] == {"depends_on_profile": False, "needs": [], "available": [], "matched": [], "profile_used": None}
+
+
+def test_cohort_only_when_relevant(docs):
+    # 修業規則的條文要夠相關才反問系所、入學年度（前 3 名，文字相似度 ≥ 前 8 名其他段落最高值的 0.6 倍）。
+    # 門檻是用自編題目調的，之後要用學生問答題庫驗證
+    for q in ("選課衝堂怎麼辦？", "大二每學期最少要修幾學分？", "這學期想停修一門課，要怎麼申請？", "停修的課會出現在成績單上嗎？"):
+        r = search(q, docs)
+        assert r["profile_check"]["depends_on_profile"] is False, q
+        assert not {"R25", "R26", "R30"} & {x["doc_id"] for x in r["results"] + r["outdated"]}, q
+    for q in ("畢業前英文檢定要考到什麼程度？", "資管系畢業要修幾學分？", "系統分析與設計有擋修嗎？", "碩士班論文指導教授怎麼找？"):
+        assert search(q, docs)["profile_check"]["needs"] == ["department", "entry_year"], q
+
+
+def test_cohort_rules_not_versions(docs):
+    # R25、R26 標題只差括號裡的入學年度（compare_docs 會判成標題相同），但入學年度不同，不是新舊版
+    from kg_tools.search import _meta, version_groups
+    groups = version_groups([_meta(d) for d in docs])
+    assert [g["docs"] for g in groups] == [["R1", "R2"], ["R3", "R5"]]
+    r = search("大一要必修國防課程嗎？", docs, profile={"department": "資訊管理學系", "entry_year": "111"})
+    assert not any(x["doc_id"] in ("R25", "R26") for x in r["outdated"])
+
+
+# ---------------- 長段落 ----------------
+def _long_doc(doc_id="L1"):
+    # 自己造的長段落（像冊子的一整頁）：前面一大段跟問題無關，中間一句講國防課程
+    filler = "".join(f"第{i}項:本校各項行政作業請依公告時間辦理,逾期不予受理。\n" for i in range(40))
+    text = filler + "大一國防課程為選修,不列入畢業學分。\n" + filler
+    return {"document": {"doc_id": doc_id, "file": f"{doc_id}.pdf", "title": "輔仁大學某某手冊", "issuer": "教務處",
+                         "level": "處室", "date": None, "term": None, "date_text": None, "injection_detected": False},
+            "passages": [{"location": "1 總說明", "text": text, "page": 1, "kind": "body"}], "applies_to": None}
+
+
+def test_long_passage_excerpt_and_penalty(docs):
+    from kg_tools.search import LONG
+    long_doc = _long_doc()
+    text = long_doc["passages"][0]["text"]
+    assert len(text) > LONG
+    r = search("大一要必修國防課程嗎？", docs + [long_doc], top_k=30)
+    hit = by_loc(r)[("L1", "1 總說明")]
+    assert hit["excerpt"] is True and "大一國防課程為選修" in hit["text"]
+    assert hit["text"] in text and len(hit["text"]) < len(text) // 2       # 摘錄是原文的一段，evidence_check 對得到
+    short = {**long_doc, "document": {**long_doc["document"], "doc_id": "L2"},
+             "passages": [{"location": "1 總說明", "text": "大一國防課程為選修,不列入畢業學分。", "page": 1, "kind": "body"}]}
+    r2 = search("大一要必修國防課程嗎？", docs + [short], top_k=30)
+    assert by_loc(r2)[("L2", "1 總說明")]["excerpt"] is False
+    assert hit["score"] < by_loc(r2)[("L2", "1 總說明")]["score"]             # 長度係數：同樣的內容，長段落分數較低
+
+
+def test_long_passage_topics_only_near_sentences(docs):
+    # 長段落裡到處都有關鍵詞，但跟問題最像的句子沒提到，就不算這個主題（S9 第四點以前什麼都排第一）
+    filler = "".join(f"第{i}項:病假、事假、公假、停修、選課、住宿等事項請洽各承辦單位。\n" for i in range(30))
+    doc = {**_long_doc("L3"), "passages": [{"location": "1 總說明", "text": filler, "page": 1, "kind": "body"}]}
+    r = search("大一要必修國防課程嗎？", docs + [doc], top_k=30)
+    assert ("L3", "1 總說明") not in by_loc(r)
+
+
+def test_s9_not_everywhere(docs):
+    # S9 註冊須知照冊子的小節切開後，不相關的問題不會再找到它；相關的問題找得到對的小節
+    for q in ("大一要必修國防課程嗎？", "請病假要附什麼證明？", "住宿生一定要參加住民大會嗎？"):
+        assert "S9" not in {x["doc_id"] for x in search(q, docs)["results"]}, q
+    r = search("新生健康檢查什麼時候？", docs)
+    assert r["results"][0]["doc_id"] == "S9" and r["results"][0]["location"] == "10 健康檢查"
 
 
 # ---------------- 文件庫同步 ----------------
@@ -211,8 +269,8 @@ def test_entry_year_profile(docs):
 def lib_dirs(tmp_path, monkeypatch):
     real, sim = tmp_path / "真實規定", tmp_path / "模擬文件"
     real.mkdir(); sim.mkdir()
-    shutil.copy(check_search.library_files()[0], real)                # 隨便兩份真的 PDF
     src = {os.path.basename(p).split("_")[0]: p for p in check_search.library_files()}
+    shutil.copy(src["R1"], real)                                        # 兩份真的 PDF：R1、S6
     shutil.copy(src["S6"], sim)
     (sim / "答案表與文件清單.pdf").write_bytes(b"x")                    # 檔名有「答案表」：不碰
     (sim / "沒有代號.pdf").write_bytes(b"x")
@@ -281,12 +339,13 @@ def test_library_and_uploads_separate(lib_dirs, tmp_path):
 
 
 def test_library_sync_unchanged_is_fast(tmp_path, monkeypatch):
-    # 真的 14 份文件：第一次要解析；之後每個新的 server 程式同步一次，沒變時要很快
+    # 真的文件庫（份數從 docs/ 數）：第一次要解析；之後每個新的 server 程式同步一次，沒變時要很快
     monkeypatch.delenv("KG_LIBRARY_DIRS", raising=False)
+    n = len(library.library_files())
     conn = store.connect(str(tmp_path / "t.sqlite"))
     first = library.sync(conn)
-    assert len(first["parsed"]) == 14 and first["errors"] == []
+    assert n >= 14 and len(first["parsed"]) == n and first["errors"] == []
     conn.close()
     conn = store.connect(str(tmp_path / "t.sqlite"))                    # 模擬新的 server 程式
     again = library.sync(conn)
-    assert again["parsed"] == [] and again["unchanged"] == 14 and again["seconds"] < 0.5
+    assert again["parsed"] == [] and again["unchanged"] == n and again["seconds"] < 0.5
