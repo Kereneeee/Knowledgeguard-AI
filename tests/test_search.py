@@ -228,6 +228,26 @@ def test_category_profile_matched_version_listed(docs):
     assert any("文件庫沒有適用 資訊管理學系・112 學年度入學的版本" in n for n in r["notes"])
 
 
+def test_matched_cohort_first_and_undergrad_before_graduate(docs):
+    # 前端實測（12/08）：資管 113 問畢業學分，前 8 段沒有 R26 第二條（學士班至少 128 學分），AI 回「規定模糊」。
+    # 類別問題、profile 齊全：適用的修業規則（matched）排在其他文件前面；問題沒提到研究所時，碩士班段落排後面
+    prof = {"department": "資訊管理學系", "entry_year": "113"}
+    for q in ("畢業總共要修滿幾學分？", "畢業學分要多少？"):
+        locs = [(x["doc_id"], x["location"]) for x in search(q, docs, profile=prof)["results"]]
+        assert ("R26", "第二條") in locs[:3], q
+        if ("R26", "第八條") in locs:                                       # 第八條是碩士在職專班
+            assert locs.index(("R26", "第二條")) < locs.index(("R26", "第八條")), q
+    locs = [(x["doc_id"], x["location"]) for x in search("英文畢業門檻是多少？", docs, profile=prof)["results"]]
+    assert locs.index(("R26", "第三條")) < locs.index(("R29", "英文能力"))
+    # 資管 112：沒有適用的版本，不能拿 R25 或 R26
+    for q in ("畢業總共要修滿幾學分？", "畢業學分要多少？", "英文畢業門檻是多少？"):
+        r = search(q, docs, profile={"department": "資訊管理學系", "entry_year": "112"})
+        assert r["profile_check"]["matched"] == [] and not {"R25", "R26", "R30"} & {x["doc_id"] for x in r["results"]}, q
+    # 問題提到研究所：碩士班段落不往後排
+    locs = [(x["doc_id"], x["location"]) for x in search("碩士班畢業學分要多少？", docs, profile=prof)["results"]]
+    assert ("R26", "第六條") in locs[:3]
+
+
 def test_category_pinned_below_threshold(docs):
     # 問題沒有主題（只靠「畢業門檻」算畢業條件類別）：適用的修業規則段落分數低於門檻也要列
     q = "畢業門檻有哪些？"

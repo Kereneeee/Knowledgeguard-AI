@@ -60,6 +60,12 @@ COHORT_TEXT_RATIO = 0.6
 # （學則第四十條「各學系規定科目與學分」、第四十五條「各學系得提高畢業學分數」、R29「英文標準由各系自訂」），
 # 問題屬於這些類別、文件庫又有修業規則寫到 → 一定反問，不看排名：
 COHORT_TOPICS = ("英文能力檢定", "必修課程")
+# 研究所的段落：段落開頭（前 GRADUATE_HEAD 字）寫「碩士班」「碩士在職專班」「博士班」「研究生」「研究所」，例如 R26 第六條、第八條。
+# 問題沒提到研究所（RE_GRADUATE_Q）時排在其他段落後面：學生沒說是研究生，多半在問學士班。
+# 只看開頭：「學士班學生每學期至少…；碩、博士班學生由各系另定」（R5 第十一條）這種主要講學士班的不算
+GRADUATE_HEAD = 30
+RE_GRADUATE_PASSAGE = re.compile(r"碩士|博士|研究生|研究所|碩、博士")
+RE_GRADUATE_Q = re.compile(r"碩士|博士|碩班|博班|研究所|研究生|在職專班|論文|口試|指導教授")
 GRADUATION = "畢業條件"          # 問題問畢業學分、畢業門檻、能不能畢業（資訊能力、英文門檻都算）
 RE_GRADUATION = re.compile(r"畢業.{0,8}學分|學分.{0,8}畢業|畢業(條件|門檻|資格|要求|標準)|"
                            r"(才能|才可以|才可|能不能|可不可以|可以|不能|無法)畢業|修業規則")
@@ -469,13 +475,22 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
     cohort_used = bool(category["counted"]) if category else cohort_relevant(scored, version)
     # 類別問題、學生的系所和入學年度都給了：適用這位學生的修業規則寫到這個類別的段落一定要列（回答才有依據），
     # 分數低於門檻也一樣（例如「英文畢業門檻是多少？」沒有主題，只看文字分）。不適用的版本照舊不列
+    # 只在這份文件一段都沒過門檻時補，而且只補分數最高的一段（「畢業」很多條都有，全補會把不相關的條文帶進來）
+    # 研究所段落在問題沒提到研究所時會排到後面，所以不算「有過門檻」，也不拿來補
+    grad_q = bool(RE_GRADUATE_Q.search(norm(question)))
+    is_grad = lambda text: not grad_q and bool(RE_GRADUATE_PASSAGE.search(norm(text)[:GRADUATE_HEAD]))
     pinned = set()
     if category and category["counted"] and profile.get("entry_year"):
-        for key in sorted(category["cover_locs"]):
-            parsed = category["covering"][key[0]]
-            if key in below and _audience(_meta(parsed), profile)["matches_profile"] is True:
-                scored.append(below[key])
-                pinned.add(key)
+        passed = {parsed["document"]["doc_id"] for _, _, _, parsed, p, _ in scored if not is_grad(p["text"])}
+        for doc_id, parsed in sorted(category["covering"].items()):
+            if doc_id in passed or _audience(_meta(parsed), profile)["matches_profile"] is not True:
+                continue
+            cands = [below[k] for k in sorted(category["cover_locs"])
+                     if k[0] == doc_id and k in below and not is_grad(below[k][4]["text"])]
+            if cands:
+                item = max(cands, key=lambda x: x[0])
+                scored.append(item)
+                pinned.add((doc_id, item[4]["location"]))
     for score, sim, hit, parsed, p, best in scored:
         d = _meta(parsed)
         v = version(d["doc_id"], p["location"])
@@ -504,7 +519,8 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
                 "doc_kind": parsed.get("doc_kind"),
                 "date": d.get("date"), "term": d.get("term"), "injection_detected": bool(d.get("injection_detected")),
                 "score": score, "match": {"topics": hit, "text_score": sim},
-                "version": v, "audience": aud, "context": None, "_parsed": parsed}
+                "version": v, "audience": aud, "context": None, "_parsed": parsed,
+                "_head": norm(p["text"])[:GRADUATE_HEAD]}
         (outdated if v["is_latest"] is False else results).append(item)
     # 類別問題：文件庫有修業規則寫到這個類別 → 要反問；寫到的那條分數不夠、沒進 scored 也一樣
     if category and category["counted"]:
@@ -517,8 +533,13 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
     # 排序：適用學生的 → 分數高；同分照代號、位置排（結果才會每次一樣）
     # 說明手冊、須知排在涵蓋同主題的正式規定後面（guide_order）；score 本身不改
     moved = guide_order(results)
-    order = lambda r: (r["audience"]["matches_profile"] is False, -r.get("_rank_score", r["score"]),
-                       "_rank_score" in r, r["doc_id"], r["location"])
+    # 排序（依序）：1. 適用對象不同的排最後；2. 研究所段落（問題沒提到研究所時）排後面；
+    # 3. 類別問題、profile 齊全時，適用這位學生的修業規則（matched）排在其他文件前面；4. 分數
+    first = set(matched) if category and category["counted"] and profile.get("entry_year") else set()
+    order = lambda r: (r["audience"]["matches_profile"] is False,
+                       is_grad(r["_head"]),
+                       r["doc_id"] not in first,
+                       -r.get("_rank_score", r["score"]), "_rank_score" in r, r["doc_id"], r["location"])
     results.sort(key=order)
     for r in results:
         r.pop("_rank_score", None)
@@ -552,6 +573,8 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
     relevant_old = [r for r in outdated if r["score"] >= bar]
     old = relevant_old[:MAX_OUTDATED]
     ctx_cache = {}
+    for r in results + outdated:
+        r.pop("_head", None)
     for r in out + old:
         parsed = r.pop("_parsed")
         if r["doc_id"] not in ctx_cache:
