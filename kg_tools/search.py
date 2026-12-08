@@ -36,7 +36,7 @@ import re
 from kg_tools.context_links import clause_topics, context_map
 from kg_tools.document_parser import body_passages
 from kg_tools.passage_retrieval import DELETED, passage_topics, title_topics, version_pairs
-from kg_tools.topics import NON_PAIRING, keyword_topics
+from kg_tools.topics import NON_PAIRING, TOPIC_KEYWORDS, keyword_topics
 from kg_tools.version_compare import version_date_compare
 from verification_agent import compare_docs, norm
 
@@ -56,6 +56,16 @@ EXCERPT = 300              # 長段落回傳的摘錄：最像那句前後各約
 # 門檻是用自編的 12 題調出來的（5 題不該反問、7 題該反問），之後要用學生問答題庫驗證
 COHORT_TOP_RANK = 3
 COHORT_TEXT_RATIO = 0.6
+# 上面的排名規則只用在「類別以外」的問題。下面這些類別本來就是各系、各入學年度自己訂的
+# （學則第四十條「各學系規定科目與學分」、第四十五條「各學系得提高畢業學分數」、R29「英文標準由各系自訂」），
+# 問題屬於這些類別、文件庫又有修業規則寫到 → 一定反問，不看排名：
+COHORT_TOPICS = ("英文能力檢定", "必修課程")
+GRADUATION = "畢業條件"          # 問題問畢業學分、畢業門檻、能不能畢業（資訊能力、英文門檻都算）
+RE_GRADUATION = re.compile(r"畢業.{0,8}學分|學分.{0,8}畢業|畢業(條件|門檻|資格|要求|標準)|"
+                           r"(才能|才可以|才可|能不能|可不可以|可以|不能|無法)畢業|修業規則")
+# 全校通用例外：問題點名的東西（觸發主題的詞，例如「國防教育」）只有全校的正式規定寫、修業規則都沒寫 → 不反問。
+# 但全校規定把這個主題交給各系訂（「英文標準由各系自訂」）時不算例外
+RE_DELEGATE = re.compile(r"由各[^。;,]{0,10}(自訂|另訂|另定|自行訂定)")
 
 # 學生問問題的口語說法 → 主題（一般用語，不是照題庫寫的）。topics.py 是給規定原文用的，這裡另外補問題常見的說法
 QUERY_HINTS = {
@@ -270,6 +280,63 @@ def cohort_relevant(scored: list, version) -> bool:
     return best >= COHORT_TEXT_RATIO * other
 
 
+def _fired(question: str, topic: str) -> list:
+    """問題裡觸發這個主題的關鍵詞規則（topics.py 的規定用語＋QUERY_HINTS 的口語說法）"""
+    t = norm(question)
+    return [p for p in TOPIC_KEYWORDS.get(topic, []) + QUERY_HINTS.get(topic, []) if re.search(p, t)]
+
+
+def category_check(question: str, q_topics: list, rows: list):
+    """類別問題（依系所、入學年度各自規定）要不要反問。不是類別問題回傳 None（改用 cohort_relevant 的排名規則）。
+    回傳 {"categories": [...], "counted": [...], "school_wide": [...], "covering": {doc_id: parsed}}：
+      counted：文件庫有修業規則寫到、而且不是全校通用例外的類別（有一個就要反問）
+      school_wide：全校通用例外的類別和關鍵詞
+    rows：search 裡所有可以搜的段落 (parsed, passage, topics)"""
+    cats = [t for t in q_topics if t in COHORT_TOPICS] + ([GRADUATION] if RE_GRADUATION.search(norm(question)) else [])
+    if not cats:
+        return None
+    cohort = [(parsed, p, ts) for parsed, p, ts in rows if _is_cohort(parsed)]
+    school = [(parsed, p, ts) for parsed, p, ts in rows if not _is_cohort(parsed) and parsed.get("doc_kind") == "規定"]
+    delegated = {t for _, p, _ in school for s in re.split(r"[。;\n]", norm(p["text"]))
+                 if RE_DELEGATE.search(s) for t in keyword_topics(s)}
+    counted, school_wide, covering = [], [], {}
+    for c in cats:
+        if c == GRADUATION:
+            cover = [(parsed, p) for parsed, p, _ in cohort if "畢業" in norm(p["text"])]
+        else:
+            cover = [(parsed, p) for parsed, p, ts in cohort if c in ts]
+        if not cover:
+            continue
+        if c != GRADUATION and c not in delegated:
+            only_school = [pat for pat in _fired(question, c)
+                           if not any(re.search(pat, norm(p["text"])) for _, p, _ in cohort)
+                           and any(re.search(pat, norm(p["text"])) for _, p, _ in school)]
+            if only_school:
+                school_wide.append((c, sorted({re.search(p, norm(question)).group(0) for p in only_school})))
+                continue
+        counted.append(c)
+        for parsed, _ in cover:
+            covering[parsed["document"]["doc_id"]] = parsed
+    return {"categories": cats, "counted": counted, "school_wide": school_wide, "covering": covering}
+
+
+def guide_order(results: list) -> list:
+    """說明手冊、須知（doc_kind「說明」）的段落，不能排在「涵蓋同樣問題主題的正式規定」最好的那段前面：
+    移到那段後面。沒有正式規定涵蓋（或段落沒有命中主題）就不動。回傳 [(說明段落, 排在它前面的規定段落)]"""
+    moved = []
+    for g in results:
+        hit = set(g["match"]["topics"])
+        if g["doc_kind"] != "說明" or not hit or g["audience"]["matches_profile"] is False:
+            continue
+        cover = [r for r in results if r["doc_kind"] == "規定" and hit <= set(r["match"]["topics"])
+                 and r["audience"]["matches_profile"] is not False]
+        best = max(cover, key=lambda r: (r["score"], r["doc_id"], r["location"]), default=None)
+        if best and best["score"] < g["score"]:
+            g["_rank_score"] = best["score"]
+            moved.append((g, best))
+    return moved
+
+
 def _old_version_status(old: dict, new: dict) -> dict:
     """舊版每一段在新版的狀態：{位置: (status, 新版位置, 新版原文)}；status 是 same／changed／deleted／not_found"""
     o, w = old["document"]["doc_id"], new["document"]["doc_id"]
@@ -390,7 +457,8 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
     # 修業規則這類依入學年度不同的文件（cohort）：profile 不齊不回、不符合的不回，整理在 profile_check
     results, outdated, same_as_latest, needs = [], [], 0, set()
     cohort_docs, matched, unmatched_cohort = {}, [], []
-    cohort_used = cohort_relevant(scored, version)
+    category = category_check(question, q_topics, rows)
+    cohort_used = bool(category["counted"]) if category else cohort_relevant(scored, version)
     for score, sim, hit, parsed, p, best in scored:
         d = _meta(parsed)
         v = version(d["doc_id"], p["location"])
@@ -416,13 +484,27 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
         text, is_excerpt = excerpt(p["text"], best)
         item = {"doc_id": d["doc_id"], "location": p["location"], "text": text, "excerpt": is_excerpt,
                 "title": d.get("title"), "issuer": d.get("issuer"), "level": d.get("level"),
+                "doc_kind": parsed.get("doc_kind"),
                 "date": d.get("date"), "term": d.get("term"), "injection_detected": bool(d.get("injection_detected")),
                 "score": score, "match": {"topics": hit, "text_score": sim},
                 "version": v, "audience": aud, "context": None, "_parsed": parsed}
         (outdated if v["is_latest"] is False else results).append(item)
+    # 類別問題：文件庫有修業規則寫到這個類別 → 要反問；寫到的那條分數不夠、沒進 scored 也一樣
+    if category and category["counted"]:
+        for doc_id, parsed in sorted(category["covering"].items()):
+            aud = _audience(_meta(parsed), profile)
+            cohort_docs.setdefault(doc_id, {"doc_id": doc_id, "title": parsed["document"].get("title"),
+                                            "department": aud["department"], "entry_years": aud["entry_years"]})
+            needs.update(k for k, need in (("department", bool(aud["department"])), ("entry_year", True))
+                         if need and not profile.get(k))
     # 排序：適用學生的 → 分數高；同分照代號、位置排（結果才會每次一樣）
-    order = lambda r: (r["audience"]["matches_profile"] is False, -r["score"], r["doc_id"], r["location"])
+    # 說明手冊、須知排在涵蓋同主題的正式規定後面（guide_order）；score 本身不改
+    moved = guide_order(results)
+    order = lambda r: (r["audience"]["matches_profile"] is False, -r.get("_rank_score", r["score"]),
+                       "_rank_score" in r, r["doc_id"], r["location"])
     results.sort(key=order)
+    for r in results:
+        r.pop("_rank_score", None)
     outdated.sort(key=order)
     out, per = [], {}
     for r in results:
@@ -454,6 +536,14 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
                          if depends and not want else None),
     }
 
+    shown = {(r["doc_id"], r["location"]) for r in out}
+    for g, best in moved:
+        if (g["doc_id"], g["location"]) in shown:
+            notes.append(f"{g['doc_id']} {g['location']} 是說明手冊／須知，排在涵蓋同樣主題的正式規定 "
+                         f"{best['doc_id']} {best['location']} 後面")
+    if category:
+        for c, pats in category["school_wide"]:
+            notes.append(f"問題屬於「{c}」，但「{'、'.join(pats)}」只有全校規定寫、修業規則沒寫，當作全校通用，不依系所回答")
     hit_docs = {r["doc_id"] for r in out + old}
     versions = [g for g in groups if hit_docs & set(g["docs"])]
     if not out:

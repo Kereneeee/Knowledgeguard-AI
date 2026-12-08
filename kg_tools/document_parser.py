@@ -398,6 +398,87 @@ def split_booklet(lines: list):
     return header, out
 
 
+# 沒有章、條、點的文件（R29）的備用切法
+# A. 行首「小標題：內容」：小標題 2～15 字、裡面沒有標點；公文欄位（主旨、依據、發文日期…）不算，但「說明」「公告事項」算
+RE_SUBHEAD = re.compile(r"^([^,。;:、「」()\[\]※*]{2,15}?)\s*:\s*(.*)$")
+HEADER_FIELDS = ("發文日期", "發布日期", "出版日期", "公告日期", "發文字號", "發布單位", "編印單位", "協編單位",
+                 "主旨", "依據", "受文者")
+MIN_SUBHEADS = 2                # 至少 2 個小標題才用 A（只有一行「網址：…」不算有結構）
+SHORT_DOC = 800                 # B. 全文這個字數以內只切一段
+CHUNK_MIN, CHUNK_MAX = 300, 500  # B. 長文在句尾切，每段約 300～500 字
+
+
+def _unique(passages: list) -> list:
+    seen = {}
+    for p in passages:
+        seen[p["location"]] = seen.get(p["location"], 0) + 1
+        if seen[p["location"]] > 1:
+            p["location"] = f"{p['location']}（{seen[p['location']]}）"
+    return passages
+
+
+def split_subheads(lines: list):
+    """A：用行首小標題切。第一行是標題、不算小標題；第一個小標題之前是文件開頭。
+    位置＝小標題（去掉空白），例如 R29「英文能力」。小標題不到 MIN_SUBHEADS 個回傳 None"""
+    starts = []
+    for i, (_, s) in enumerate(lines):
+        m = RE_SUBHEAD.match(s)
+        if i > 0 and m and nospace(m.group(1)) not in HEADER_FIELDS:
+            starts.append(i)
+    if len(starts) < MIN_SUBHEADS:
+        return None
+    header = [s for _, s in lines[:starts[0]]]
+    passages = []
+    for k, i in enumerate(starts):
+        end = starts[k + 1] if k + 1 < len(starts) else len(lines)
+        m = RE_SUBHEAD.match(lines[i][1])
+        parts = ([m.group(2)] if m.group(2) else []) + [s for _, s in lines[i + 1:end]]
+        text = join_text(parts)
+        if text.strip():
+            passages.append({"location": nospace(m.group(1)), "text": text, "page": lines[i][0], "kind": "body"})
+    return header, _unique(passages)
+
+
+def split_sentences(lines: list):
+    """B：連小標題都沒有。第一行是標題（文件開頭）；內文 SHORT_DOC 字以內是一段「（1）」，
+    更長就在句尾切成約 CHUNK_MIN～CHUNK_MAX 字一段，依序編「（1）」「（2）」…（切點固定，同一份檔案每次都一樣）"""
+    if len(lines) < 2:
+        return None
+    header = [lines[0][1]]
+    body = lines[1:]
+    text = join_text([s for _, s in body])
+    if not text.strip():
+        return None
+    if len(text) <= SHORT_DOC:
+        chunks = [text]
+    else:
+        sentences = [s for s in re.split(r"(?<=[。;!?\n])", text) if s.strip()]
+        chunks, cur = [], ""
+        for s in sentences:
+            if cur and len(cur) >= CHUNK_MIN and len(cur) + len(s) > CHUNK_MAX:
+                chunks.append(cur)
+                cur = ""
+            cur += s
+        if cur.strip():
+            if chunks and len(cur) < CHUNK_MIN // 3:
+                chunks[-1] += cur                     # 最後剩一點點就接在前一段
+            else:
+                chunks.append(cur)
+    page = body[0][0]
+    return header, [{"location": f"（{i + 1}）", "text": c.strip(), "page": page, "kind": "body"}
+                    for i, c in enumerate(chunks)]
+
+
+def fallback_split(lines: list):
+    """沒有章、條、點、冊子小節時：先用 A（小標題），不行再用 B（依句子）。回傳 (header, passages) 或 None"""
+    found = split_subheads(lines) or split_sentences(lines)
+    if not found:
+        return None
+    header, passages = found
+    out = [{"location": HEADER_LOCATION, "text": "\n".join(header), "page": lines[0][0], "kind": "header"}] if header else []
+    return header, out + passages
+
+
 # ======================================================================
 # 3. 從內文抓標題、日期、發文單位、效力層級
 # ======================================================================
@@ -447,6 +528,33 @@ def extract_applies_to(title):
     if not dept and not years:
         return None
     return {"department": dept, "entry_years": years}
+
+
+# 文件種類（doc_kind）：學生問規定時，正式規定排在說明手冊、須知前面（search.py）。不看代號，只看文件本身
+RE_RULE_TITLE = re.compile(r"(規則|辦法|要點|準則|細則|學則|章程|標準|注意事項|規定)$")
+RE_GUIDE_TITLE = re.compile(r"手冊|須知|指南|說明|懶人包|問答")
+
+
+def decide_doc_kind(title, header: list, revision_line, booklet: bool):
+    """依序判斷：
+    1. 修訂紀錄有寫會議（某某會議通過／修訂）→「規定」：開會通過的就是規定，標題叫須知也一樣
+    2. 冊子（有目錄、照小節切）或標題有「手冊、須知、指南、說明、懶人包、問答」→「說明」
+    3. 公告類（有「主旨」或發文／發布／公告日期）→「公告」
+    4. 標題結尾是「規則、辦法、要點、準則、細則、學則、章程、標準、注意事項、規定」→「規定」
+       （結尾的括號先拿掉：「修業規則(適用111學年入學新生)」）
+    都不是就回傳 None"""
+    if revision_line and RE_MEETING.search(revision_line):
+        return "規定"
+    t = nospace(title or "")
+    if booklet or RE_GUIDE_TITLE.search(t):
+        return "說明"
+    for s in header:
+        m = RE_LABEL.match(s)
+        if m and m.group(1) in ("主旨", "發文日期", "發布日期", "公告日期"):
+            return "公告"
+    if RE_RULE_TITLE.search(re.sub(r"(\([^()]*\))+$", "", t)):
+        return "規定"
+    return None
 
 
 def extract_dates(header: list) -> dict:
@@ -553,6 +661,11 @@ def parse_document(source, filename: str = None, doc_id: str = None) -> dict:
         marks = find_headings(lines)
         sig_idx, signature = find_signature(lines, marks)
         header, passages = split_passages(lines, marks, sig_idx)
+        if not any(m and m[0] in ("chapter", "article", "point") for m in marks):
+            # 沒有章、條、點（R29）：用小標題或句子切；文末署名（發文單位）不放進段落
+            fallback = fallback_split([x for i, x in enumerate(lines) if i != sig_idx])
+            if fallback:
+                header, passages = fallback
 
     title = extract_title(header)
     dates = extract_dates(header)
@@ -565,6 +678,7 @@ def parse_document(source, filename: str = None, doc_id: str = None) -> dict:
         "date": dates["date"], "term": dates["term"], "date_text": dates["date_text"],
         "injection_detected": bool(injection_quotes),
     }
-    # applies_to 不放進 document：document 要跟《後端回傳格式》的 documents 一模一樣（9 個欄位）
+    # applies_to、doc_kind 不放進 document：document 要跟《後端回傳格式》的 documents 一模一樣（9 個欄位）
     return {"document": document, "passages": passages, "injection_quotes": injection_quotes,
-            "applies_to": extract_applies_to(title)}
+            "applies_to": extract_applies_to(title),
+            "doc_kind": decide_doc_kind(title, header, dates["revision_line"], bool(booklet))}

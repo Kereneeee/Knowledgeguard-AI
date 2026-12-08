@@ -72,19 +72,20 @@ def sync(conn, dirs=None) -> dict:
             continue
         seen[doc_id] = path
         st = os.stat(path)
-        row = conn.execute("SELECT origin, source_path, file_mtime, file_size, file_hash FROM documents WHERE doc_id = ?",
-                           (doc_id,)).fetchone()
-        if row and row[0] == "library" and row[1] == path and row[2] == st.st_mtime_ns and row[3] == st.st_size:
+        row = conn.execute("SELECT origin, source_path, file_mtime, file_size, file_hash, doc_kind FROM documents "
+                           "WHERE doc_id = ?", (doc_id,)).fetchone()
+        stale = bool(row) and row[5] is None                       # 還沒判斷過 doc_kind（舊資料庫）：要重新解析
+        if row and not stale and row[0] == "library" and row[1] == path and row[2] == st.st_mtime_ns and row[3] == st.st_size:
             unchanged += 1                                          # 1. 檔案資訊都沒變：不讀內容
             continue
         digest = _sha1(path)
-        if row and row[0] == "library" and row[4] == digest:       # 2. 只有修改時間變了，內容一樣
+        if row and not stale and row[0] == "library" and row[4] == digest:   # 2. 只有修改時間變了，內容一樣
             with conn:
                 conn.execute("UPDATE documents SET source_path = ?, file_mtime = ?, file_size = ? WHERE doc_id = ?",
                              (path, st.st_mtime_ns, st.st_size, doc_id))
             unchanged += 1
             continue
-        try:                                                        # 3. 新檔案或內容變了：重新解析
+        try:                                                        # 3. 新檔案、內容變了或 doc_kind 還沒判斷過：重新解析
             result = parse_document(path, doc_id=doc_id)
         except ValueError as e:
             errors.append(f"{name} 無法解析：{e}")

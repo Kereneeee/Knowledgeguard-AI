@@ -18,15 +18,17 @@ DOC_FIELDS = ("doc_id", "file", "title", "issuer", "level", "date", "term", "dat
 #         "removed"＝曾經在文件庫、檔案已經不在了；NULL＝直接用 document_parser 解析的（例如 run_pipeline）
 # source_path、file_mtime、file_size、file_hash：文件庫同步時用來判斷檔案有沒有變（library.py）
 LIBRARY_COLUMNS = (("origin", "TEXT"), ("source_path", "TEXT"), ("file_mtime", "INTEGER"), ("file_size", "INTEGER"),
-                   ("file_hash", "TEXT"), ("applies_to", "TEXT"))
+                   ("file_hash", "TEXT"), ("applies_to", "TEXT"), ("doc_kind", "TEXT"))
 # applies_to：從標題抓的適用對象 {"department", "entry_years": {"from", "to"}}（修業規則），JSON；沒有就是 NULL
+# doc_kind：文件種類「規定」「說明」「公告」（document_parser.decide_doc_kind）。判斷過但判斷不出來存 ""；
+#          NULL＝還沒判斷過（這個欄位加上去之前存的），文件庫同步會重新解析（library.py）
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
     doc_id TEXT PRIMARY KEY, file TEXT, title TEXT, issuer TEXT, level TEXT,
     date TEXT, term TEXT, date_text TEXT, injection_detected INTEGER,
     injection_quotes TEXT, parsed_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    origin TEXT, source_path TEXT, file_mtime INTEGER, file_size INTEGER, file_hash TEXT, applies_to TEXT
+    origin TEXT, source_path TEXT, file_mtime INTEGER, file_size INTEGER, file_hash TEXT, applies_to TEXT, doc_kind TEXT
 );
 CREATE TABLE IF NOT EXISTS passages (
     doc_id TEXT, seq INTEGER, location TEXT, text TEXT, page INTEGER, kind TEXT,
@@ -98,15 +100,16 @@ def _write(conn, parsed: dict) -> None:
     # 只更新解析出來的欄位，origin 和檔案資訊（文件庫同步用的）保留；
     # 內容變了就清掉 file_mtime、file_hash，下次同步一定重新解析檔案（例如有人用同一個代號解析了別的檔案）
     conn.execute("INSERT INTO documents (doc_id, file, title, issuer, level, date, term, date_text, "
-                 "injection_detected, injection_quotes, applies_to) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+                 "injection_detected, injection_quotes, applies_to, doc_kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
                  "ON CONFLICT(doc_id) DO UPDATE SET file=excluded.file, title=excluded.title, issuer=excluded.issuer, "
                  "level=excluded.level, date=excluded.date, term=excluded.term, date_text=excluded.date_text, "
                  "injection_detected=excluded.injection_detected, injection_quotes=excluded.injection_quotes, "
-                 "applies_to=excluded.applies_to, "
+                 "applies_to=excluded.applies_to, doc_kind=excluded.doc_kind, "
                  "parsed_at=CURRENT_TIMESTAMP" + (", file_mtime=NULL, file_hash=NULL" if old and old != new else ""),
                  (*(d[k] for k in DOC_FIELDS[:-1]), int(d["injection_detected"]),
                   json.dumps(parsed.get("injection_quotes", []), ensure_ascii=False),
-                  json.dumps(parsed["applies_to"], ensure_ascii=False) if parsed.get("applies_to") else None))
+                  json.dumps(parsed["applies_to"], ensure_ascii=False) if parsed.get("applies_to") else None,
+                  parsed.get("doc_kind") or ""))
     conn.executemany("INSERT INTO passages (doc_id, seq, location, text, page, kind) VALUES (?,?,?,?,?,?)",
                      [(d["doc_id"], i, p["location"], p["text"], p["page"], p.get("kind", "body"))
                       for i, p in enumerate(parsed["passages"])])
@@ -137,16 +140,16 @@ def library_ids(conn) -> list:
 
 def load(conn, doc_id: str):
     """用 doc_id 取回跟 parse_document() 一樣格式的結果；沒有就回傳 None"""
-    row = conn.execute(f"SELECT {', '.join(DOC_FIELDS)}, injection_quotes, applies_to FROM documents WHERE doc_id = ?",
+    row = conn.execute(f"SELECT {', '.join(DOC_FIELDS)}, injection_quotes, applies_to, doc_kind FROM documents WHERE doc_id = ?",
                        (doc_id,)).fetchone()
     if not row:
         return None
-    document = dict(zip(DOC_FIELDS, row[:-2]))
+    document = dict(zip(DOC_FIELDS, row[:-3]))
     document["injection_detected"] = bool(document["injection_detected"])
     passages = [{"location": loc, "text": text, "page": page, "kind": kind or "body"} for loc, text, page, kind in
                 conn.execute("SELECT location, text, page, kind FROM passages WHERE doc_id = ? ORDER BY seq", (doc_id,))]
-    return {"document": document, "passages": passages, "injection_quotes": json.loads(row[-2] or "[]"),
-            "applies_to": json.loads(row[-1]) if row[-1] else None}
+    return {"document": document, "passages": passages, "injection_quotes": json.loads(row[-3] or "[]"),
+            "applies_to": json.loads(row[-2]) if row[-2] else None, "doc_kind": row[-1] or None}
 
 
 def save_rules(conn, rows: list) -> None:
