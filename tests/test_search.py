@@ -210,6 +210,34 @@ def test_category_questions_ask(docs):
         assert {"R25", "R26", "R30"} <= {c["doc_id"] for c in r["profile_check"]["available"]} or q == "資管系必修有哪些？"
 
 
+def test_category_profile_matched_version_listed(docs):
+    # bug（12/08）：「英文畢業門檻是多少？」資管 113 回「文件庫沒有適用的版本」，但 R26 就是 113 的。
+    # 類別問題的修業規則要檢查符不符合 profile：符合的算進 matched，它寫到這個類別的段落放進 results
+    q = "英文畢業門檻是多少？"
+    assert "英文能力檢定" in query_topics(q)                         # 「英文…門檻」是英文能力檢定的一般說法
+    r = search(q, docs, profile={"department": "資訊管理學系", "entry_year": "113"})
+    pc = r["profile_check"]
+    assert pc["depends_on_profile"] and pc["matched"] == ["R26"] and pc["needs"] == []
+    assert ("R26", "第三條") in by_loc(r)
+    assert not {"R25", "R30"} & {x["doc_id"] for x in r["results"]}
+    assert not any("文件庫沒有適用" in n for n in r["notes"])
+    # 資管 112：沒有適用的版本 → 一段修業規則都不回，不能拿 R25（111）或 R26（113）回答
+    r = search(q, docs, profile={"department": "資訊管理學系", "entry_year": "112"})
+    assert r["profile_check"]["matched"] == [] and r["profile_check"]["depends_on_profile"]
+    assert not {"R25", "R26", "R30"} & {x["doc_id"] for x in r["results"] + r["outdated"]}
+    assert any("文件庫沒有適用 資訊管理學系・112 學年度入學的版本" in n for n in r["notes"])
+
+
+def test_category_pinned_below_threshold(docs):
+    # 問題沒有主題（只靠「畢業門檻」算畢業條件類別）：適用的修業規則段落分數低於門檻也要列
+    q = "畢業門檻有哪些？"
+    r = search(q, docs, profile={"department": "資訊管理學系", "entry_year": "113"})
+    assert r["profile_check"]["matched"] == ["R26"]
+    assert any(x["doc_id"] == "R26" for x in r["results"])
+    r = search(q, docs, profile={"department": "資訊管理學系", "entry_year": "112"})
+    assert r["profile_check"]["matched"] == [] and not any(x["doc_id"] in ("R25", "R26") for x in r["results"])
+
+
 def test_category_school_wide_exception(docs):
     # 「國防」只有全校規定寫、修業規則沒寫 → 全校通用，不反問；notes 說明原因
     r = search("大一要必修國防課程嗎？", docs)

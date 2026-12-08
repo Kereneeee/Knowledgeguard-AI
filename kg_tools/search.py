@@ -84,6 +84,8 @@ QUERY_HINTS = {
     "修習學分數": [r"幾學分", r"多少學分", r"(最少|最多|至少|最低|最高|上限|下限).{0,6}學分", r"學分.{0,4}(上限|下限)", r"超修"],
     "停修": [r"停修", r"不想修", r"(中途|期中).{0,4}(不修|放棄)", r"退掉.{0,4}課"],
     "必修課程": [r"必修", r"軍訓", r"國防"],
+    # 「英文／英語」加上門檻、標準、檢定、程度：學生問英文畢業門檻的一般說法（不是針對某一題的詞）
+    "英文能力檢定": [r"英(文|語).{0,6}(門檻|標準|檢定|程度)"],
     "學分費": [r"學分費", r"學雜費"],
     "成績": [r"成績", r"及格", r"被當"],
     "住宿申請": [r"申請宿舍", r"申請住宿", r"抽宿舍", r"住宿舍", r"床位", r"寒暑假.{0,4}住"],
@@ -288,7 +290,8 @@ def _fired(question: str, topic: str) -> list:
 
 def category_check(question: str, q_topics: list, rows: list):
     """類別問題（依系所、入學年度各自規定）要不要反問。不是類別問題回傳 None（改用 cohort_relevant 的排名規則）。
-    回傳 {"categories": [...], "counted": [...], "school_wide": [...], "covering": {doc_id: parsed}}：
+    回傳 {"categories": [...], "counted": [...], "school_wide": [...], "covering": {doc_id: parsed},
+          "cover_locs": {(doc_id, 位置)}}：
       counted：文件庫有修業規則寫到、而且不是全校通用例外的類別（有一個就要反問）
       school_wide：全校通用例外的類別和關鍵詞
     rows：search 裡所有可以搜的段落 (parsed, passage, topics)"""
@@ -299,7 +302,7 @@ def category_check(question: str, q_topics: list, rows: list):
     school = [(parsed, p, ts) for parsed, p, ts in rows if not _is_cohort(parsed) and parsed.get("doc_kind") == "規定"]
     delegated = {t for _, p, _ in school for s in re.split(r"[。;\n]", norm(p["text"]))
                  if RE_DELEGATE.search(s) for t in keyword_topics(s)}
-    counted, school_wide, covering = [], [], {}
+    counted, school_wide, covering, cover_locs = [], [], {}, set()
     for c in cats:
         if c == GRADUATION:
             cover = [(parsed, p) for parsed, p, _ in cohort if "畢業" in norm(p["text"])]
@@ -315,9 +318,11 @@ def category_check(question: str, q_topics: list, rows: list):
                 school_wide.append((c, sorted({re.search(p, norm(question)).group(0) for p in only_school})))
                 continue
         counted.append(c)
-        for parsed, _ in cover:
+        for parsed, p in cover:
             covering[parsed["document"]["doc_id"]] = parsed
-    return {"categories": cats, "counted": counted, "school_wide": school_wide, "covering": covering}
+            cover_locs.add((parsed["document"]["doc_id"], p["location"]))
+    return {"categories": cats, "counted": counted, "school_wide": school_wide, "covering": covering,
+            "cover_locs": cover_locs}
 
 
 def guide_order(results: list) -> list:
@@ -414,7 +419,7 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
         for t in ts:
             df[t] = df.get(t, 0) + 1
     weight = {t: math.log(1 + len(rows) / df.get(t, 0.5)) for t in q_topics}
-    scored, threshold = [], MIN_SCORE if q_topics else NO_TOPIC_MIN_SCORE
+    scored, below, threshold = [], {}, MIN_SCORE if q_topics else NO_TOPIC_MIN_SCORE
     for i, ((parsed, p, ts), sim) in enumerate(zip(rows, text_sim)):
         sim = float(sim)
         hit = [t for t in q_topics if t in ts]
@@ -426,9 +431,12 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
             score = text_score
         if len(p["text"]) > LONG:
             score *= math.sqrt(LONG / len(p["text"]))   # 長度係數：越長的段落，同樣的分數越不可靠
+        top = best_pieces.get(i)
+        item = (round(score, 3), round(sim, 3), hit, parsed, p, top[0][1] if top else None)
         if score >= threshold:
-            top = best_pieces.get(i)
-            scored.append((round(score, 3), round(sim, 3), hit, parsed, p, top[0][1] if top else None))
+            scored.append(item)
+        else:
+            below[(parsed["document"]["doc_id"], p["location"])] = item   # 類別問題可能要補回來（見下面）
 
     # ---- 新舊版 ----
     groups = version_groups([_meta(d) for d in docs])
@@ -459,6 +467,15 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
     cohort_docs, matched, unmatched_cohort = {}, [], []
     category = category_check(question, q_topics, rows)
     cohort_used = bool(category["counted"]) if category else cohort_relevant(scored, version)
+    # 類別問題、學生的系所和入學年度都給了：適用這位學生的修業規則寫到這個類別的段落一定要列（回答才有依據），
+    # 分數低於門檻也一樣（例如「英文畢業門檻是多少？」沒有主題，只看文字分）。不適用的版本照舊不列
+    pinned = set()
+    if category and category["counted"] and profile.get("entry_year"):
+        for key in sorted(category["cover_locs"]):
+            parsed = category["covering"][key[0]]
+            if key in below and _audience(_meta(parsed), profile)["matches_profile"] is True:
+                scored.append(below[key])
+                pinned.add(key)
     for score, sim, hit, parsed, p, best in scored:
         d = _meta(parsed)
         v = version(d["doc_id"], p["location"])
@@ -514,6 +531,22 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
         out.append(r)
         if len(out) >= top_k:
             break
+    # 類別問題：適用這位學生的修業規則（matched）至少要有一段在 results，分數再低也一樣；
+    # top_k 滿了就換掉最後一段不是 matched 的
+    for doc_id in matched:
+        if category and category["counted"] and not any(r["doc_id"] == doc_id for r in out):
+            best = next((r for r in results if r["doc_id"] == doc_id), None)
+            if best:
+                drop = next((r for r in reversed(out) if r["doc_id"] not in matched), None) if len(out) >= top_k else None
+                if len(out) >= top_k and drop is None:
+                    continue
+                if drop is not None:
+                    out.remove(drop)
+                out.append(best)
+                out.sort(key=results.index)                 # 照 results 已排好的順序（含說明手冊的排序）
+    for r in out:
+        if (r["doc_id"], r["location"]) in pinned:
+            notes.append(f"{r['doc_id']} {r['location']} 分數低於門檻，但它是適用這位學生的修業規則、寫到這個問題的類別，一起列出")
     # 舊版段落的門檻：分數要達到 results 最後一名（如果它是最新版，本來就排得進 top_k），才算跟問題夠相關
     bar = min(r["score"] for r in out) if len(out) >= top_k else 0.0
     relevant_old = [r for r in outdated if r["score"] >= bar]
