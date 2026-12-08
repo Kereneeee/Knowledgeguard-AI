@@ -58,6 +58,21 @@ def test_checkpoint_group8_R3_R5(P):
     assert any(u["doc_id"] == "R3" and u["location"] == "第六條" and "刪除" in u["reason"] for u in r["unmatched"])
 
 
+def test_checkpoint_group28_R26_R29(P):
+    # R29 沒有條、點，用小標題切（備用切法 A）；R26 第三條（英文檢定）要配到 R29「英文能力」
+    r = retrieve(P["R26"], P["R29"])
+    hit = [x for x in r["pairs"] if (x["a"]["doc_id"], x["a"]["location"], x["b"]["location"]) == ("R26", "第三條", "英文能力")]
+    assert len(hit) == 1 and hit[0]["topic"] == "英文能力檢定"
+    assert ("R26", "第四條", "R29", "資訊能力") in pair_set(r)
+
+
+def test_new_topics_keywords():
+    assert keyword_topics("須通過全民英檢中級或多益 TOEIC 550 分") == ["英文能力檢定"]
+    assert "英文能力檢定" in keyword_topics("ＴＯＥＦＬ ｉＢＴ 72 分")                 # 全形字母 NFKC 後也抓得到
+    assert keyword_topics("須通過程式語言機測") == ["資訊能力"]
+    assert {"英文能力檢定", "資訊能力"} <= set(TOPICS)
+
+
 def test_version_alignment_direction(P):
     # 傳入順序反過來，還是舊版 R3 在 a、新版 R5 在 b
     assert pair_set(retrieve(P["R5"], P["R3"])) == pair_set(retrieve(P["R3"], P["R5"]))

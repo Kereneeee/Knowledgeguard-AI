@@ -43,7 +43,7 @@ EXPECTED = {
     # - R20：第一行「附件一」不是標題
     # - R21：校級委員會會議 → 校規；R24「決議通過」、R27「制訂通過」
     # - R25、R26、R30 修業規則：標題開頭是系名 → 發文單位是系、層級系所；R25 最後一行是系務會議「修訂」（110.3.3）
-    # - R29：全文沒有條、點、章，段落是 0（備用切法還沒做）
+    # - R29：全文沒有條、點、章，用備用切法 A（行首小標題）切成 5 段
     # - S9 註冊須知：冊子，照目錄和每頁的小節標題切
     "R10": ("輔仁大學學則", None, "校規", "2026-06-12", None, "教育部115.06.12 臺教高(二)字第1150049040 號函同意修正備查", 81),
     "R11": ("輔仁大學學生轉系辦法", "教務會議", "校規", "2025-11-27", "114-1", "114.11.27  114學年度第1學期教務會議修正通過", 16),
@@ -63,7 +63,7 @@ EXPECTED = {
     "R25": ("輔仁大學資訊管理學系修業規則(適用111 學年入學新生)", "資訊管理學系", "系所", "2021-03-03", None, "110.3.3 經資訊管理學系109 學年度第3 次系務會議修訂", 13),
     "R26": ("輔仁大學資訊管理學系修業規則(適用113學年入學新生)", "資訊管理學系", "系所", "2024-04-25", "112-2", "113.4.25 112學年度第 2 學期教務會議通過", 13),
     "R27": ("輔仁大學學分抵認辦法", "教務會議", "校規", "2026-04-23", "114-2", "115.04.23 114學年度第2學期教務會議制訂通過", 19),
-    "R29": ("基本素養培育與檢測實施辦法、通過標準", None, None, None, None, None, 0),
+    "R29": ("基本素養培育與檢測實施辦法、通過標準", None, None, None, None, None, 5),
     "R30": ("輔仁大學統計資訊學系修業規則 (114 學年度入學生起適用)", "統計資訊學系", "系所", "2025-05-01", "113-2", "114.5.1.113 學年度第 2 學期教務會議通過", 17),
     "S9": ("輔仁大學115學年度第1學期註冊須知", None, None, None, None, None, 24),
 }
@@ -240,6 +240,52 @@ def test_txt_input(tmp_path):
     assert [x["kind"] for x in r["passages"]] == ["header", "body", "body"]
     head = r["passages"][0]["text"]
     assert "主旨:測試公告。" in head and "某某學系" in head and "第一點內容" not in head
+
+
+def test_r29_fallback_subheads(parsed):
+    # R29 沒有條、點、章：位置用文件自己的小標題
+    locs = [p["location"] for p in parsed["R29"]["passages"]]
+    assert locs == ["文件開頭", "104~106學年度入學", "107學年度之後入學", "資訊能力", "英文能力", "證照上傳"]
+    assert parsed["R29"]["passages"][0]["text"] == "基本素養培育與檢測實施辦法、通過標準"
+    assert "英文" in passage(parsed, "R29", "英文能力")
+
+
+def _txt(tmp_path, text):
+    p = tmp_path / "doc.txt"
+    p.write_text(text, encoding="utf-8")
+    return parse_document(str(p))
+
+
+def test_fallback_a_subheads(tmp_path):
+    # A：至少 2 個行首小標題；「說明」「公告事項」算小標題，「主旨」「依據」「發文日期」不算
+    r = _txt(tmp_path, "某某學系公告\n發文日期：中華民國115年1月5日\n主旨：測試公告。\n依據：本系系務會議決議。\n"
+                       "說明：本學期起實施。\n公告事項：請同學留意期限。\n逾期不受理。\n")
+    assert [p["location"] for p in r["passages"]] == ["文件開頭", "說明", "公告事項"]
+    head = r["passages"][0]["text"]
+    assert "主旨" in head and "依據" in head and "本學期起實施" not in head
+    assert r["passages"][2]["text"] == "請同學留意期限。\n逾期不受理。"            # 小標題之後的行接在同一段
+
+
+def test_fallback_a_duplicate_labels(tmp_path):
+    r = _txt(tmp_path, "標題\n資格：甲。\n資格：乙。\n")
+    assert [p["location"] for p in r["passages"]] == ["文件開頭", "資格", "資格（2）"]
+
+
+def test_fallback_b_one_label_is_not_structure(tmp_path):
+    # 只有一個小標題不算有結構 → B；短文只有一段「（1）」
+    r = _txt(tmp_path, "某某注意事項\n同學應準時繳交作業。\n網址：https://example.edu\n")
+    assert [p["location"] for p in r["passages"]] == ["文件開頭", "（1）"]
+    assert r["passages"][0]["text"] == "某某注意事項"
+
+
+def test_fallback_b_long_text_chunks(tmp_path):
+    sentence = "同學應於規定期限內完成申請並繳交相關證明文件以利審查作業進行" + "。"
+    r = _txt(tmp_path, "某某說明\n" + sentence * 60 + "\n")
+    body = body_passages(r["passages"])
+    assert [p["location"] for p in body] == [f"（{i + 1}）" for i in range(len(body))] and len(body) >= 4
+    assert all(len(p["text"]) <= 500 for p in body)
+    assert all(p["text"].endswith("。") for p in body)                # 在句尾切
+    assert "".join(p["text"] for p in body) == sentence * 60          # 沒有漏字、沒有重複
 
 
 def test_store_roundtrip(parsed):
