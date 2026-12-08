@@ -530,6 +530,33 @@ def extract_applies_to(title):
     return {"department": dept, "entry_years": years}
 
 
+# 文件種類（doc_kind）：學生問規定時，正式規定排在說明手冊、須知前面（search.py）。不看代號，只看文件本身
+RE_RULE_TITLE = re.compile(r"(規則|辦法|要點|準則|細則|學則|章程|標準|注意事項|規定)$")
+RE_GUIDE_TITLE = re.compile(r"手冊|須知|指南|說明|懶人包|問答")
+
+
+def decide_doc_kind(title, header: list, revision_line, booklet: bool):
+    """依序判斷：
+    1. 修訂紀錄有寫會議（某某會議通過／修訂）→「規定」：開會通過的就是規定，標題叫須知也一樣
+    2. 冊子（有目錄、照小節切）或標題有「手冊、須知、指南、說明、懶人包、問答」→「說明」
+    3. 公告類（有「主旨」或發文／發布／公告日期）→「公告」
+    4. 標題結尾是「規則、辦法、要點、準則、細則、學則、章程、標準、注意事項、規定」→「規定」
+       （結尾的括號先拿掉：「修業規則(適用111學年入學新生)」）
+    都不是就回傳 None"""
+    if revision_line and RE_MEETING.search(revision_line):
+        return "規定"
+    t = nospace(title or "")
+    if booklet or RE_GUIDE_TITLE.search(t):
+        return "說明"
+    for s in header:
+        m = RE_LABEL.match(s)
+        if m and m.group(1) in ("主旨", "發文日期", "發布日期", "公告日期"):
+            return "公告"
+    if RE_RULE_TITLE.search(re.sub(r"(\([^()]*\))+$", "", t)):
+        return "規定"
+    return None
+
+
 def extract_dates(header: list) -> dict:
     """回傳 {date, term, date_text, revision_line（最後一個有寫會議的修訂紀錄，抓發文單位用）}
     - 有「發文日期／發布日期／出版日期」標籤：用那一行；term 不從主旨抓（主旨的學年度是適用學期）
@@ -651,6 +678,7 @@ def parse_document(source, filename: str = None, doc_id: str = None) -> dict:
         "date": dates["date"], "term": dates["term"], "date_text": dates["date_text"],
         "injection_detected": bool(injection_quotes),
     }
-    # applies_to 不放進 document：document 要跟《後端回傳格式》的 documents 一模一樣（9 個欄位）
+    # applies_to、doc_kind 不放進 document：document 要跟《後端回傳格式》的 documents 一模一樣（9 個欄位）
     return {"document": document, "passages": passages, "injection_quotes": injection_quotes,
-            "applies_to": extract_applies_to(title)}
+            "applies_to": extract_applies_to(title),
+            "doc_kind": decide_doc_kind(title, header, dates["revision_line"], bool(booklet))}

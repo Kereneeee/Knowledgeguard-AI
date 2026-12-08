@@ -22,7 +22,7 @@ check_search = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check_search)
 CASES = check_search.CASES
 
-RESULT_KEYS = ["doc_id", "location", "text", "excerpt", "title", "issuer", "level", "date", "term", "injection_detected",
+RESULT_KEYS = ["doc_id", "location", "text", "excerpt", "title", "issuer", "level", "doc_kind", "date", "term", "injection_detected",
                "score", "match", "version", "audience", "context"]
 
 
@@ -202,9 +202,59 @@ def test_entry_year_profile(docs):
     assert r["profile_check"] == {"depends_on_profile": False, "needs": [], "available": [], "matched": [], "profile_used": None}
 
 
+def test_category_questions_ask(docs):
+    # 類別問題（英文能力檢定、必修、畢業條件）：文件庫有修業規則寫到就反問，不看排名
+    for q in ("多益要考幾分才能畢業？", "英文能力畢業門檻是什麼？", "多益要考幾分？", "資管系必修有哪些？"):
+        r = search(q, docs)
+        assert r["profile_check"]["needs"] == ["department", "entry_year"], q
+        assert {"R25", "R26", "R30"} <= {c["doc_id"] for c in r["profile_check"]["available"]} or q == "資管系必修有哪些？"
+
+
+def test_category_school_wide_exception(docs):
+    # 「國防」只有全校規定寫、修業規則沒寫 → 全校通用，不反問；notes 說明原因
+    r = search("大一要必修國防課程嗎？", docs)
+    assert r["profile_check"]["depends_on_profile"] is False
+    assert any("「國防」只有全校規定寫" in n for n in r["notes"])
+    # 「多益」也只有全校規定（R29）寫，但 R29「英文標準由各系自訂」把英文能力檢定交給各系 → 不算例外
+    assert search("多益要考幾分才能畢業？", docs)["profile_check"]["needs"]
+
+
+def test_category_rule_unit():
+    # 不用真文件：修業規則有寫到、全校規定沒有授權 → 反問；問題點名的詞只有全校規定有 → 例外
+    from kg_tools.search import category_check
+    rule = lambda doc_id, text, kind="規定", years=None: (
+        {"document": {"doc_id": doc_id}, "doc_kind": kind,
+         "applies_to": {"department": "某某學系", "entry_years": years} if years else None},
+        {"location": "第一條", "text": text}, None)
+    cohort = rule("C1", "本系學士班專業必修課程64學分。", years={"from": 113, "to": 113})
+    school = rule("U1", "全民國防教育軍事訓練課程為大一必修。")
+    rows = [(p, x, ["必修課程"]) for p, x, _ in (cohort, school)]
+    assert category_check("必修有哪些？", ["必修課程"], rows)["counted"] == ["必修課程"]
+    c = category_check("全民國防教育課程是必修嗎？", ["必修課程"], rows)
+    assert c["counted"] == [] and c["school_wide"] == [("必修課程", ["國防", "國防教育"])]
+    delegate = rule("U2", "必修科目由各學系自訂。")
+    rows2 = rows + [(delegate[0], delegate[1], ["必修課程"])]
+    assert category_check("全民國防教育課程是必修嗎？", ["必修課程"], rows2)["counted"] == ["必修課程"]
+    assert category_check("選課衝堂怎麼辦？", ["選課程序"], rows) is None                 # 不是類別問題
+    assert category_check("畢業典禮是哪一天？", [], rows) is None
+
+
+def test_guide_after_formal_rule(docs):
+    # 說明手冊、須知（S9 註冊須知）不能排在涵蓋同樣主題的正式規定（R29）前面；score 本身不改
+    for q in ("多益要考幾分才能畢業？", "英文能力畢業門檻是什麼？"):
+        r = search(q, docs)
+        ids = [x["doc_id"] for x in r["results"]]
+        assert ids[0] == "R29" and "S9" in ids, q
+        s9 = next(x for x in r["results"] if x["doc_id"] == "S9")
+        assert s9["doc_kind"] == "說明" and s9["score"] > r["results"][0]["score"]
+        assert any(n.startswith(f"S9 {s9['location']} 是說明手冊／須知") for n in r["notes"]), q
+    # 沒有正式規定涵蓋同主題時不動：新生健康檢查只有 S9 寫
+    assert search("新生健康檢查什麼時候？", docs)["results"][0]["doc_id"] == "S9"
+
+
 def test_cohort_only_when_relevant(docs):
-    # 修業規則的條文要夠相關才反問系所、入學年度（前 3 名，文字相似度 ≥ 前 8 名其他段落最高值的 0.6 倍）。
-    # 門檻是用自編題目調的，之後要用學生問答題庫驗證
+    # 類別以外的問題：修業規則的條文要夠相關才反問系所、入學年度（前 3 名，文字相似度 ≥ 前 8 名其他段落最高值的 0.6 倍）。
+    # 門檻是用自編題目調的，之後要用學生問答題庫驗證（12/08 起英文、必修、畢業條件改用類別規則，見 test_category_*）
     for q in ("選課衝堂怎麼辦？", "大二每學期最少要修幾學分？", "這學期想停修一門課，要怎麼申請？", "停修的課會出現在成績單上嗎？"):
         r = search(q, docs)
         assert r["profile_check"]["depends_on_profile"] is False, q
@@ -317,6 +367,25 @@ def test_library_sync_skips_unchanged(lib_dirs, tmp_path, monkeypatch):
     os.remove(s6)                                                       # 檔案不在了：不再被搜尋
     r = library.sync(conn)
     assert r["removed"] == ["S6"] and store.library_ids(conn) == ["R1"]
+
+
+def test_library_sync_reparses_missing_doc_kind(lib_dirs, tmp_path):
+    # 舊資料庫（doc_kind 欄位加上去之前存的，是 NULL）：檔案沒變也要重新解析一次補上；
+    # 段落沒變，所以 rule_extraction 的結果保留，不用重跑 AI
+    conn = store.connect(str(tmp_path / "t.sqlite"))
+    library.sync(conn)
+    conn.execute("INSERT INTO rules (doc_id, location, topics, rules, warnings) VALUES ('R1', '第一條', '[]', '[]', '[]')")
+    conn.execute("UPDATE documents SET doc_kind = NULL")
+    conn.commit()
+    r = library.sync(conn)
+    assert sorted(r["parsed"]) == ["R1", "S6"] and r["unchanged"] == 0
+    assert store.load(conn, "R1")["doc_kind"] == "規定" and store.load(conn, "S6")["doc_kind"] == "公告"
+    assert "第一條" in store.load_rules(conn, "R1")
+    assert library.sync(conn)["parsed"] == []                           # 補上之後就不再重新解析
+    # 判斷過但判斷不出來（存 ""）：不會每次都重新解析
+    conn.execute("UPDATE documents SET doc_kind = '' WHERE doc_id = 'S6'")
+    conn.commit()
+    assert library.sync(conn)["parsed"] == [] and store.load(conn, "S6")["doc_kind"] is None
 
 
 def test_library_and_uploads_separate(lib_dirs, tmp_path):

@@ -288,6 +288,27 @@ def test_fallback_b_long_text_chunks(tmp_path):
     assert "".join(p["text"] for p in body) == sentence * 60          # 沒有漏字、沒有重複
 
 
+def test_doc_kind(parsed):
+    # 文件種類：看修訂紀錄、冊子結構、標題、公告欄位，不看代號。doc_kind 不放進 document
+    kinds = {}
+    for code, r in parsed.items():
+        kinds.setdefault(r["doc_kind"], set()).add(code)
+    assert kinds["說明"] == {"S4", "S7", "S8", "S9"}                    # 手冊、須知、說明、冊子
+    assert kinds["公告"] == {"S2", "S3", "S5", "S6"}
+    assert kinds["規定"] == {c for c in parsed if c.startswith("R")} | {"S1"}   # S1 注意事項經系務會議通過
+    assert "doc_kind" not in parsed["S9"]["document"]
+
+
+def test_doc_kind_meeting_beats_title(tmp_path):
+    # 標題叫「須知」，但經會議通過 → 規定；沒有會議 → 說明
+    r = _txt(tmp_path, "輔仁大學某某須知\n114.10.02 114學年度第1學期學務會議通過\n一、第一點內容。\n二、第二點內容。\n")
+    assert r["doc_kind"] == "規定"
+    r = _txt(tmp_path, "輔仁大學某某須知\n一、第一點內容。\n二、第二點內容。\n")
+    assert r["doc_kind"] == "說明"
+    r = _txt(tmp_path, "輔仁大學某某辦法(修正後全文)\n第一條 內容。\n第二條 內容。\n")
+    assert r["doc_kind"] == "規定"
+
+
 def test_store_roundtrip(parsed):
     conn = store.connect(":memory:")
     assert store.next_doc_id(conn) == "D1"
