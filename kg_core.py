@@ -42,7 +42,7 @@ MIN_LEN = 15  # 太短的段落（標題、頁碼）丟掉
 MAX_LEN = 800           # 太長的段落再切小，避免整份公告變成一段
 MAX_PAIRS = 5          # 每次最多送幾組給 AI（挑最像的），省免費額度
 CALL_DELAY = 4          # 每次呼叫 AI 間隔幾秒，避免每分鐘次數超過上限
-LLM_MODEL = os.getenv("LLM_MODEL", "gemini-3.1-flash-lite")  # Gemini 免費額度可用
+LLM_MODEL = os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")  # Gemini 免費額度可用
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 RESULT_FILE = "results.json"  # 每次分析的結果會存在這裡，給測試隊友寫 Verification Log
 

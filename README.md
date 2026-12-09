@@ -82,7 +82,7 @@ The LLM gives one of five labels: **Outdated / Contradiction / Ambiguous / Insuf
 - **Undated documents:** they trigger a "cannot determine which is newer" warning plus human review.
 
 ### 2.4 External APIs / storage
-- **LLM:** Google Gemini (`gemini-3.1-flash-lite` by default), called through the OpenAI-compatible endpoint. Responses are cached in `llm_cache.json`.
+- **LLM:** Google Gemini (`gemini-3.5-flash-lite` by default), called through the OpenAI-compatible endpoint. Responses are cached in `llm_cache.json`.
 - **Storage:** SQLite at `data/kg_store.sqlite`. It holds parsed documents, rules and saved results, and is created automatically.
 
 ---
