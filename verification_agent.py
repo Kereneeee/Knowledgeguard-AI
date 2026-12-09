@@ -301,7 +301,11 @@ def build_prompt(pair: dict, docs: dict, cmp: dict) -> str:
             f"{side}_term": d.get("term") or "（沒有）", f"{side}_date_text": d.get("date_text") or "（內文沒有日期）",
         })
     fill["same_title"] = "是，標題相同" if cmp["same_title"] else "否，標題不同（不能判 Outdated）"
-    if cmp["newer"] and not cmp["same_title"]:                       # 標題不同時，日期新舊不能決定以哪份為準
+    if cmp.get("different_cohort"):                                  # 同系不同入學年度的修業規則（第 27 組 R25 vs R26）
+        fill["same_title"] = ("否：兩份是適用不同入學年度的修業規則，各管自己那一屆的學生，同時有效、不是新舊版"
+                              "（不能判 Outdated；內容不同是因為適用年度不同，不算矛盾）")
+        fill["newer"] = "不適用：兩份適用不同入學年度，不比新舊"
+    elif cmp["newer"] and not cmp["same_title"]:                       # 標題不同時，日期新舊不能決定以哪份為準
         fill["newer"] = f"{cmp['newer']}（但兩份標題不同、不是同一份規定，日期較新不代表取代對方，只能用效力層級判斷）"
     else:
         fill["newer"] = cmp["newer"] or ("無法判斷：" + "；".join(cmp["notes"]))
@@ -387,14 +391,18 @@ def check_finding(f, pair: dict, cmp: dict, docs: dict = None) -> list:
     # 標籤和「以哪份為準」要對得起來（判斷步驟 4、5）
     if res in ("Consistent", "Ambiguous", "Insufficient") and (auth or basis):
         problems.append(f"{res} 的 authoritative 和 authority_basis 都要填 null")
-    if res == "Outdated":
+    cohort = bool(cmp.get("different_cohort"))                         # version_date_compare 回傳：同系不同入學年度的修業規則
+    if res in ("Outdated", "Contradiction") and cohort:
+        problems.append(f"兩份是適用不同入學年度的修業規則（{'；'.join(n for n in cmp['notes'] if '入學' in n) or '各管自己那一屆的學生'}），"
+                        f"同時有效、不是新舊版，也不會落在同一個學生身上，不能判 {res}；內容不同是因為適用年度不同，請改成 Consistent")
+    elif res == "Outdated":
         if not cmp["same_title"]:
             problems.append("兩份標題不同，不是同一份規定的新舊版，不能判 Outdated（請改用效力層級判斷）")
         elif not cmp["newer"]:
             problems.append("程式無法判斷哪份較新（缺日期），不能判 Outdated")
         elif auth != cmp["newer"] or basis != "版本新舊":
             problems.append(f"Outdated 要以較新的 {cmp['newer']} 為準，authority_basis 填「版本新舊」")
-    if res == "Contradiction":
+    if res == "Contradiction" and not cohort:
         if cmp["same_title"] and cmp["newer"]:
             problems.append(f"兩份是同一份規定的新舊版而且知道 {cmp['newer']} 較新，內容不同應該判 Outdated")
         elif basis == "版本新舊":
@@ -798,6 +806,28 @@ if __name__ == "__main__":
     both = {"a": {"doc_id": "S1", "location": "第四點", "text": "四、公假之核准權責如下:(一)公假3日以內者,經授課教師及系主任核准。(二)公假超過3日者,除經授課教師及系主任核准外,須另陳請學務長核准。"}, "b": P_APPLY["b"]}
     expect("兩段都有寫核准人 → 不會被這條擋", not _approver_unwritten(both, "兩者核准權責不同"))
     expect("理由沒講核准人 → 不會被這條擋", not _approver_unwritten(P_APPLY, "申請期限不同：10日前 vs 請假日前"))
+
+    # 7h-10. 第 27 組：同系不同入學年度的修業規則（R25 vs R26），version_date_compare 回傳 different_cohort=true → 不能判 Outdated／矛盾
+    P_COH = {"a": {"doc_id": "R25", "location": "第三條", "text": "第三條 本系學生英文能力畢業門檻:須通過多益750分或同等級之英語檢定。"},
+             "b": {"doc_id": "R26", "location": "第三條", "text": "第三條 本系學生英文能力畢業門檻:須通過多益785分或同等級之英語檢定。"}}
+    DOCS_COH = dict(DOCS, R25={"doc_id": "R25", "title": "資訊管理學系修業規則", "level": "系所", "date": "2017-11-30", "term": None},
+                    R26={"doc_id": "R26", "title": "資訊管理學系修業規則", "level": "系所", "date": "2024-04-25", "term": None})
+    CMP_COH = {"same_title": True, "newer": "R26", "higher": None, "different_cohort": True,
+               "notes": ["適用的入學年度不同（R25：111 學年度入學；R26：113 學年度入學），各自有效，不能判 Outdated"]}
+    expect("different_cohort：指令寫明不是新舊版、不比新舊", "不是新舊版" in build_prompt(P_COH, DOCS_COH, CMP_COH) and "不比新舊" in build_prompt(P_COH, DOCS_COH, CMP_COH))
+    coh_bad = {"topic": "英文畢業門檻", "result": "Outdated", "authoritative": "R26", "authority_basis": "版本新舊",
+               "reason": "R26 較新，門檻由 750 分改為 785 分", "evidence_quotes": ["多益750分", "多益785分"], "suggestion": "以 R26 為準",
+               "warnings": [], "same_situation": True, "conflict_example": None, "self_check": {"label_matches_reason": True}}
+    coh_ok = dict(coh_bad, result="Consistent", authoritative=None, authority_basis=None,
+                  reason="兩份適用不同入學年度，各管自己那一屆學生，門檻不同不算衝突", suggestion="無需修正")
+    seen = []
+    f = verify_pair(P_COH, DOCS_COH, lambda p: seen.append(p) or json.dumps([coh_bad, coh_ok][len(seen) - 1], ensure_ascii=False), cmp=CMP_COH)
+    expect("different_cohort 判 Outdated → 重判，改對後判 Consistent", len(seen) == 2 and "不同入學年度" in seen[1] and f["result"] == "Consistent")
+    coh_con = dict(coh_bad, result="Contradiction", authoritative=None, authority_basis=None, conflict_example="例子：資管系學生；A 要 750、B 要 785")
+    expect("different_cohort 判矛盾 → 也會被擋", any("不同入學年度" in x for x in check_finding(coh_con, P_COH, CMP_COH, DOCS_COH)))
+    expect("different_cohort 判一致 → 不會被擋", not check_finding(coh_ok, P_COH, CMP_COH, DOCS_COH))
+    expect("沒有 different_cohort（同份新舊版 R1 vs R2）→ 照舊要判 Outdated",
+           any("應該判 Outdated" in x for x in check_finding(dict(coh_con, conflict_example="例子：學生"), P_COH, dict(CMP_COH, different_cohort=False), DOCS_COH)))
 
     # 7i. 判矛盾卻拿標題當引用 → 提示會明確說「標題只能用來說明適用範圍不同」
     seen = []
