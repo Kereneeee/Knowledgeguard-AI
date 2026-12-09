@@ -84,6 +84,8 @@ async def run_all(ids=None, pairs=None, ver=None):
                     await verify(tc, pk, ret, ext, ver)
                 except ToolError as e:
                     pk.findings = [ver._f(pk, None, None, "ERROR", f"工具錯誤：{e}")]
+                except Exception as e:               # Gemini 一直 503、逾時：只算這組出錯，其他組照跑（問過的答案已存在快取）
+                    pk.findings = [ver._f(pk, None, None, "ERROR", f"AI 暫時無法使用，這組沒有判斷完：{str(e)[:150]}")]
             packets = [pk for pk, *_ in jobs]
             return IntegrationAgent().run(packets), tc.trace, packets
 
@@ -167,7 +169,11 @@ def main(argv):
     for t in trace:
         calls[t["tool"]] = calls.get(t["tool"], 0) + 1
     print(f"\n對 {ok}/{tot}　工具呼叫：" + "、".join(f"{k} {v} 次" for k, v in calls.items()))
-    if tot:
+    failed = [str(o["case_id"]) for o in outputs if o["status"] != "ok"]
+    if failed:                                        # 出錯的組分數不準，不記進 scores.csv、不存進資料庫
+        print(f"⚠ 有 {len(failed)} 組出錯沒判斷完，分數先不記錄。晚點重跑這幾組（問過的不會重問）：python run_pipeline.py {' '.join(failed)}")
+        outputs = [o for o in outputs if o["status"] == "ok"]
+    elif tot:
         from score import append_score
         append_score("System2-pipeline", ok, 0, tot, "run_pipeline.py（MCP）")
     try:                                              # 結果存進資料庫；存失敗不影響上面的結果

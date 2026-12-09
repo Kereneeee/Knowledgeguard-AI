@@ -158,3 +158,25 @@ def test_identical_documents_are_consistent_without_search_again():
     out = run_pipeline.to_output(pk, [], [])
     assert out["final_verdict"]["result"] == "Consistent" and "內容相同" in out["final_verdict"]["summary"]
 
+
+
+def test_ai_failure_in_one_group_keeps_others():
+    """Gemini 一直 503：只有那一組變 ERROR，其他組照常判斷。"""
+    from agents import VerificationAgent
+
+    class Flaky(VerificationAgent):
+        async def run(self, tc, pk):
+            if pk.pair_id == "P2":
+                raise RuntimeError("Error code: 503 - high demand")
+            return await super().run(tc, pk)
+
+    old = run_pipeline.SERVER_CMD
+    run_pipeline.SERVER_CMD = run_pipeline.STUB_SERVER
+    try:
+        report, trace, packets = asyncio.run(run_pipeline.run_all(None, None, Flaky()))
+    finally:
+        run_pipeline.SERVER_CMD = old
+    got = {f["pair"]: f["label"] for f in report}
+    assert got["P2"] == "ERROR" and got["P1"] == "Contradiction" and got["P3"] == "Outdated"
+    out = run_pipeline.to_output(next(p for p in packets if p.pair_id == "P2"), report, trace)
+    assert out["status"] == "error" and "AI 暫時無法使用" in out["error"]
