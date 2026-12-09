@@ -52,7 +52,7 @@ System 1 (`kg_core.py`, midterm) was tested on 2026-10-30 and re-checked on 2026
 
 ## 3. Before-and-After Comparison
 
-The System 2 outputs below come from `python try_verify.py` (2026-12-05, `gemini-3.1-flash-lite`). This script sends the same fixed passage pairs to the System 2 Verification Agent with real Gemini calls and checks the guardrails. **Result: 11 / 11 correct.** After we switched to `gemini-3.5-flash-lite` (2026-12-09), the same script again gave 11 / 11.
+The System 2 outputs below come from `python try_verify.py` (2026-12-05, `gemini-3.1-flash-lite`). This script sends the same fixed passage pairs to the System 2 Verification Agent with real Gemini calls and checks the guardrails. **Result: 11 / 11 correct.** `gemini-3.5-flash-lite` also gave 11 / 11 on these clean passages, but scored lower on the full 30-pair run with real PDF text (see Reflection).
 
 ### Case A: Contradiction hidden behind a citation (Pair 2: S1 vs R2)
 - **System 1:** Consistent. *"Doc B states it is based on Article 5 of Doc A, so they complement each other."*
@@ -105,5 +105,5 @@ Repeated real-LLM runs showed that the same pair can be judged differently from 
 - **Some decisions should never be the LLM's:** which document is newer, which has higher authority, and whether a quote exists. These are computed by tools, so the LLM cannot hallucinate them.
 - **Remaining limitations:**
   - A full document check takes several minutes.
-  - The free Gemini tier can return 503 (overloaded) errors. `gemini-3.1-flash-lite` failed often enough that 30-pair runs could not finish, so we moved to `gemini-3.5-flash-lite`.
+  - The free Gemini tier can return 503 (overloaded) errors. We tried `gemini-3.5-flash-lite` to avoid them: it passed the clean test set (11/11) but scored 20/30 on real PDF text, versus 24/30 for `gemini-3.1-flash-lite`. We kept 3.1 and made `run_pipeline.py` skip a pair that hits a 503 so it can be re-run. **A newer model is not automatically better: check it on real data before switching.**
   - Results still vary slightly between runs, so the UI flags low-confidence cases for human review.

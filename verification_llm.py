@@ -27,8 +27,10 @@ class LLMVerificationAgent(VerificationAgent):
             return
         docs = {d: dict(pk.docs[d]) for d in (pk.doc_a, pk.doc_b)}   # 複製一份，補文件開頭時不會改到 pk.docs
         for d in docs:                              # 補上「文件開頭」（系所名稱、主旨），判適用範圍不同時要用
-            if "header" not in docs[d]:
-                docs[d]["header"] = await self._header(tc, d)
+            if "header" not in docs[d] or "full_text" not in docs[d]:
+                head, full = await self._doc_text(tc, d)
+                docs[d].setdefault("header", head)
+                docs[d].setdefault("full_text", full)   # 全文：給珮君的 doc_relation 看兩份校規有沒有授權關係（不放進指令）
         for a, b in pk.matches:
             f = await asyncio.to_thread(self.va.verify_pair, self._pair(pk, a, b), docs, self.call_llm, cmp)
             f["topic"] = f.get("topic") or pk.match_info.get((a, b), {}).get("topic")
@@ -38,6 +40,16 @@ class LLMVerificationAgent(VerificationAgent):
             pk.findings.append(f)
         if all(f["result"] == "Insufficient" for f in pk.findings):
             pk.need = "每一組段落都證據不足"
+
+    async def _doc_text(self, tc, doc_id):
+        """向 document_parser 拿這份文件的「文件開頭」和全文；拿不到就回空字串"""
+        try:
+            parsed = await tc.call(self.name, "document_parser", doc_id=doc_id)
+        except Exception:
+            return "", ""
+        ps = parsed.get("passages", [])
+        head = next((p for p in ps if p.get("kind") == "header"), None)
+        return (head["text"] if head else ""), "".join(p.get("text", "") for p in ps)
 
     async def _header(self, tc, doc_id):
         """向 document_parser 拿這份文件的「文件開頭」（kind == "header" 那段）；拿不到就回空字串"""

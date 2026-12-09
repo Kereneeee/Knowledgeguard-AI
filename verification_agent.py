@@ -54,6 +54,49 @@ def _approver_unwritten(pair: dict, reason) -> list:
     return out
 
 
+def _title_core(title) -> str:
+    """「輔仁大學學生修讀雙主修辦法」→「學生修讀雙主修辦法」；拿掉學校名、括號（修正後全文、適用年度…）"""
+    t = unicodedata.normalize("NFKC", title or "")
+    t = re.sub(r"\(.*?\)|（.*?）", "", t)
+    return re.sub(r"輔仁大學|本校|\s", "", t)
+
+
+def doc_relation(docs: dict, a_id: str, b_id: str) -> list:
+    """兩份都是校規、而且一份的內文提到另一份的名稱（例如學則寫「依本校更正學生學期成績辦法處理」「…辦法，另定之」）
+    → 授權關係：細則是上層規定授權訂的。回傳 [(提到的那份, 被提到的那份, 名稱)]。
+    只看校規對校規：系所公告引用校規又改掉內容，是真的矛盾（第 2、6 組），不能放寬。"""
+    if not all((docs.get(d) or {}).get("level") == "校規" for d in (a_id, b_id)):
+        return []
+    if _title_core(docs[a_id].get("title")) == _title_core(docs[b_id].get("title")):
+        return []                                                     # 同一份規定的新舊版（第 1、8 組）不是授權關係
+    out = []
+    for x, y in ((a_id, b_id), (b_id, a_id)):
+        core = _title_core(docs[y].get("title"))
+        text = re.sub(r"\s", "", unicodedata.normalize("NFKC", docs[x].get("full_text") or ""))
+        if len(core) >= 2 and re.search(r"(辦法|規則|要點|學則|規定)$", core) and core in text:
+            out.append((x, y, core))
+    return out
+
+
+ADDED_RE = re.compile(r"另外|額外|多了|增加|加上|還要|還須|另須|未規定|沒有規定|未提及|沒有提到|沒寫|未明定|並未|核准|核可|同意|簽核|審議|審查|程序|流程|委員會")
+NUM_UNIT_RE = re.compile(r"(\d+|[一二三四五六七八九十兩]+)\s*(日|天|週|星期|學分|分|次|小時|個月|年)")
+
+
+def _delegation_added_only(f, pair, docs) -> list:
+    """校規和它授權的細則（學則 vs 雙主修辦法／輔系辦法／更正成績辦法），AI 拿細則「多寫的條件、程序、核准單位」判矛盾
+    （詩媗 12/10 跑 30 組：第 12、13、17 組都這樣錯）。理由裡有兩個不同的數字（例如一週 vs 兩週）就是真的衝突，不擋。"""
+    rel = doc_relation(docs, pair["a"]["doc_id"], pair["b"]["doc_id"]) if docs else []
+    if not rel:
+        return []
+    talk = str(f.get("reason") or "") + str(f.get("conflict_example") or "")
+    by_unit = {}
+    for n, u in NUM_UNIT_RE.findall(talk):
+        by_unit.setdefault(u, set()).add(n)
+    if any(len(v) >= 2 for v in by_unit.values()):
+        return []
+    return rel if ADDED_RE.search(talk) else []
+
+
 def _boundary_only(pair: dict, ex: str, reason) -> list:
     """兩段的門檻是同一個數字（一份寫「未達 X」、一份寫「X 以下」），AI 卻拿「剛好 X」或「門檻認定」說兩份不同（第 10 組實測）"""
     nums = _below_nums(pair["a"]["text"]) & _below_nums(pair["b"]["text"])
@@ -118,6 +161,7 @@ VERIFY_PROMPT = """你是 KnowledgeGuard 的 Verification Agent。你會拿到�
 - 是不是同一份規定的新舊版（標題相同）：{same_title}
 - 哪份較新：{newer}
 - 哪份效力層級較高：{higher}
+- 授權／引用關係：{relation}
 
 【判斷步驟：照順序做，哪一步有結論就停在那一步】
 第 1 步　適用對象和情境有沒有重疊
@@ -146,6 +190,7 @@ VERIFY_PROMPT = """你是 KnowledgeGuard 的 Verification Agent。你會拿到�
 - 門檻的寫法不同但意思一樣，不算規定不同：「未達 X」＝「X 以下（不含 X）」＝「低於 X」。同一段前面已經寫「X（含）以上」可以怎樣，後面的「X 以下」就是指沒到 X 的人，不要因為「X 剛好等於門檻」這種邊界寫法，就判兩份規定不同。conflict_example 也不能挑剛好等於門檻的人（例如剛好 50 分）。
 - 申請管道不同不算規定不同：線上系統（學生資訊平台、學生資訊入口網）和紙本的請假單、公假單，只是填寫方式不同。
 - 一份只多寫了流程細節（例如誰彙整名單、有問題找誰協助），另一份沒寫這些，不算矛盾。
+- 授權關係：程式比較結果寫兩份有授權關係時（上層規定寫「依本校某某辦法辦理」「某某辦法，另定之」），細則是上層規定授權訂的。細則多寫的條件、程序、審查或核准單位、學分下限，都是補充，不算矛盾；只有兩邊對同一件事寫出互相衝突的具體數字（例如期限一週 vs 兩週、二十學分 vs 十五學分）才算規定不同。
 - 「向某人提出申請」「向某人請假」「送某人簽核」是說申請要交給誰，不是說由誰核准。一份寫「向授課教師提出申請」、另一份寫「經系主任核准」，不算核准人不同；理由裡也不能把「申請對象」寫成「核准人」。
 - 「送某單位確認」「彙整」「簽證」「轉送」是流程步驟，不是核准。一份寫「送某單位確認後申請」、另一份寫「經某人核准」，不算核准人不同（前者根本沒寫誰核准）。只有兩份都寫了「由誰核准」而且是不同的人，才算核准人不同。
 - 先看段落裡有沒有但書、例外或「優先適用」的條款，把它們算進去再比。如果有附「同一份文件裡相關的特別規定」，也要一起算進去：特別規定說某些情況另外處理或優先適用，就以特別規定為準。
@@ -310,6 +355,9 @@ def build_prompt(pair: dict, docs: dict, cmp: dict) -> str:
     else:
         fill["newer"] = cmp["newer"] or ("無法判斷：" + "；".join(cmp["notes"]))
     fill["higher"] = cmp["higher"] or "兩份同層級或層級不明"
+    rel = doc_relation(docs, pair["a"]["doc_id"], pair["b"]["doc_id"])
+    fill["relation"] = ("有：" + "；".join(f"{x} 的內文提到「{core}」（{y}）" for x, y, core in rel)
+                        + "。這是上層規定和它授權訂的細則，細則多寫的條件、程序不算矛盾") if rel else "沒有"
     return VERIFY_PROMPT.format(**fill)
 
 
@@ -379,6 +427,10 @@ def check_finding(f, pair: dict, cmp: dict, docs: dict = None) -> list:
     if res == "Contradiction" and vague:                              # 第 7 組實測（12/5）：自己引了「特殊情形得酌予」還判矛盾
         problems.append(f"你引用的「{vague[0]}」用了「{VAGUE_RE.search(vague[0]).group(0)}」這種沒有明確標準的寫法（見第 2 步）。"
                         f"如果它就是正在比的那一點，result 要改成 Ambiguous；如果跟正在比的那一點無關，就不要引它，改引真正有衝突的原文")
+    if res == "Contradiction" and _delegation_added_only(f, pair, docs):
+        x, y, core = _delegation_added_only(f, pair, docs)[0]
+        problems.append(f"{x} 的內文寫了「{core}」，{y} 是依它授權訂的細則（見第 3 步「授權關係」）。細則多寫的條件、程序、審查或核准單位是補充，不算矛盾。"
+                        f"只有兩邊對同一件事寫出互相衝突的具體數字才算矛盾；如果是這種情況，請在 reason 和 conflict_example 寫出兩邊的數字，否則改成 Consistent")
     if res in ("Contradiction", "Outdated") and _approver_unwritten(pair, f.get("reason")):
         doc, said = _approver_unwritten(pair, f.get("reason"))[0]
         problems.append(f"理由在講核准人，但 {doc} 這段沒有寫由誰核准，只寫了「{said}」：這是申請要交給誰，不是誰核准（見第 3 步）。"
@@ -828,6 +880,36 @@ if __name__ == "__main__":
     expect("different_cohort 判一致 → 不會被擋", not check_finding(coh_ok, P_COH, CMP_COH, DOCS_COH))
     expect("沒有 different_cohort（同份新舊版 R1 vs R2）→ 照舊要判 Outdated",
            any("應該判 Outdated" in x for x in check_finding(dict(coh_con, conflict_example="例子：學生"), P_COH, dict(CMP_COH, different_cohort=False), DOCS_COH)))
+
+    # 7h-11. 第 17 組（詩媗 12/10 跑 30 組）：學則第二十三條寫「依本校更正學生學期成績辦法處理」，
+    #        AI 拿細則多寫的審查單位判矛盾 → 授權關係，重判
+    R10_TXT = ("第二十三條學生各項成績,經教師送交教務處後不得更改;如屬教師之失誤而有遺漏或錯誤者,應於次學期開始上課後一週內,"
+               "經授課教師以書面提出成績更正申請,說明造成錯誤之原因,並註明實際算法,經系主任、院長核可後,依本校更正學生學期成績辦法處理。更正學生學期成績辦法,另定之。")
+    P_DEL = {"a": {"doc_id": "R10", "location": "第二十三條", "text": R10_TXT},
+             "b": {"doc_id": "R16", "location": "第三條", "text": "第三條:學生學期成績之更正,分別依下列程序辦理:一、若係原本應有成績而誤計…得填妥「教師更正學生學期成績申請表」,經開課單位系級主管、院級主管及教務處同意後更正。"}}
+    DOCS_DEL = dict(DOCS, R10={"doc_id": "R10", "title": "輔仁大學學則", "level": "校規", "date": "2026-06-12", "term": None, "full_text": R10_TXT},
+                    R16={"doc_id": "R16", "title": "輔仁大學更正學生學期成績辦法", "level": "校規", "date": None, "term": "113-1",
+                         "full_text": "第一條本辦法依本校學則第二十三條訂定之。"})
+    CMP_DEL = {"same_title": False, "newer": None, "higher": None, "notes": []}
+    expect("授權關係寫進指令", "R10 的內文提到「更正學生學期成績辦法」" in build_prompt(P_DEL, DOCS_DEL, CMP_DEL))
+    del_bad = {"topic": "成績更正核可", "result": "Contradiction", "authoritative": None, "authority_basis": None,
+               "reason": "R10 規定經系主任、院長核可即可，R16 還須教務處同意，核准單位不同", "evidence_quotes": ["經系主任、院長核可", "院級主管及教務處同意"],
+               "suggestion": "需人工確認", "warnings": [], "same_situation": True,
+               "conflict_example": "例子：要更正成績的老師；A 要系主任、院長核可，B 還要教務處同意", "self_check": {"label_matches_reason": True}}
+    del_ok = dict(del_bad, result="Consistent", conflict_example=None, reason="R16 是學則授權訂的細則，多寫的審查單位是補充，沒有衝突", suggestion="無需修正")
+    seen = []
+    f = verify_pair(P_DEL, DOCS_DEL, lambda p: seen.append(p) or json.dumps([del_bad, del_ok][len(seen) - 1], ensure_ascii=False), cmp=CMP_DEL)
+    expect("校規和授權細則：拿多寫的核准單位判矛盾 → 重判，改對後判 Consistent", len(seen) == 2 and "授權訂的細則" in seen[1] and f["result"] == "Consistent")
+    real = dict(del_bad, reason="R10 規定次學期開始上課後一週內提出，R16 規定兩週內，期限不同",
+                conflict_example="例子：第二週才申請更正的老師；A 不受理，B 受理")
+    expect("授權關係但期限一週 vs 兩週 → 真的衝突，不會被這條擋", not _delegation_added_only(real, P_DEL, DOCS_DEL))
+    sys_docs = dict(DOCS_DEL, R10=dict(DOCS_DEL["R10"], level="系所"))
+    expect("系所公告引用校規 → 不算授權關係（第 2、6 組那種要照樣判矛盾）", not doc_relation(sys_docs, "R10", "R16"))
+    expect("同一份規定的新舊版（R1 vs R2）→ 不算授權關係", not doc_relation(
+        {"R1": {"title": "輔仁大學學生請假規則", "level": "校規", "full_text": "學生請假規則"},
+         "R2": {"title": "輔仁大學學生請假規則(修正後全文)", "level": "校規", "full_text": "學生請假規則"}}, "R1", "R2"))
+    expect("內文沒提到對方 → 沒有授權關係", not doc_relation(dict(DOCS_DEL, R10=dict(DOCS_DEL["R10"], full_text="第一條……"),
+                                                                R16=dict(DOCS_DEL["R16"], full_text="")), "R10", "R16"))
 
     # 7i. 判矛盾卻拿標題當引用 → 提示會明確說「標題只能用來說明適用範圍不同」
     seen = []

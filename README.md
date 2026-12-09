@@ -28,9 +28,9 @@ KnowledgeGuard AI 幫學校規定找出「互相矛盾」與「已過期」的�
 
 **Midterm System 1 test:** 3 / 10 correct (+2 partially correct) on the first 10 pairs.
 
-**Final comparison on all 30 pairs** (both systems judge with `gemini-3.5-flash-lite`, so the difference comes from the architecture, not the model):
+**Final comparison on all 30 pairs** (both systems use `gemini-3.1-flash-lite`, so the difference comes from the architecture, not the model):
 - System 1: _TBD_
-- System 2: _TBD_
+- System 2: **24 / 30**
 
 ---
 
@@ -85,8 +85,8 @@ The LLM gives one of five labels: **Outdated / Contradiction / Ambiguous / Insuf
 
 ### 2.4 External APIs / storage
 - **LLM:** Google Gemini API, called through the OpenAI-compatible endpoint. Responses are cached in `llm_cache.json`.
-  - Verification and student Q&A: `gemini-3.5-flash-lite` (default in `kg_core.py`). We switched from `gemini-3.1-flash-lite` in Dec 2026 because it returned frequent 503 (overloaded) errors and full 30-pair runs could not finish. The web demo and all reported scores use this model.
-  - Rule extraction: the stored rule fields were extracted with `gemini-3.1-flash-lite` and manually spot-checked (99% correct). We kept them instead of re-extracting, so the checked results stay valid.
+  - Model: `gemini-3.1-flash-lite` (default in `kg_core.py`) for rule extraction, verification and student Q&A. The web demo and all reported scores use this model. Rule extraction results were manually spot-checked (99% correct).
+  - We also tried `gemini-3.5-flash-lite` because 3.1 often returned 503 (overloaded) errors. With everything else the same, 3.5 scored 20/30 and 3.1 scored 24/30; on the 4 pairs where they differed, 3.5 got 0/4 and 3.1 got 4/4. So we kept 3.1, and `run_pipeline.py` now skips a pair that hits a 503 so it can be re-run, instead of stopping the whole run.
 - **Storage:** SQLite at `data/kg_store.sqlite`. It holds parsed documents, rules and saved results, and is created automatically.
 
 ---
