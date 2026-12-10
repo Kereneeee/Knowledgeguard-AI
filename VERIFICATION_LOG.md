@@ -97,6 +97,20 @@ Repeated real-LLM runs showed that the same pair can be judged differently from 
 | Treated "submit the application to the teacher" as "approved by the teacher" | Prompt rule: who receives an application is not who approves it |
 | Treated 「未達50分」 vs 「50分以下」 as different thresholds | Same threshold number + edge-case reasoning → re-judge |
 | Quoted vague wording but labelled Contradiction | Vague quote + Contradiction → re-judge (Ambiguous or a different quote) |
+| Quoted vague wording ("in principle", "at discretion") but labelled Consistent (pair 7) | Vague quote or vague reason + Consistent → re-judge |
+| A school-wide rule says "handled under Regulation X", and the LLM called X's extra conditions a contradiction (pairs 12, 13, 17) | The tool reads both full texts and detects the delegation; extra conditions, procedures or approvers in the detailed rule are not conflicts. Different numbers for the same item (e.g. one week vs two weeks) still are. |
+| Two different school programs (living-allowance grant vs another grant) need different documents, and the LLM called it a contradiction (pair 24) | Two different school-wide rules with no reference to each other, compared on application documents, eligibility or amounts → re-judge as different scope |
+
+### Score on the 30-pair answer key (System 2, `gemini-3.1-flash-lite`)
+
+| Step | Score |
+|---|---|
+| Tried `gemini-3.5-flash-lite` | 20 / 30 |
+| Back to `gemini-3.1-flash-lite` | 24 / 30 |
+| Delegation guardrail (pairs 12, 13, 17) | 26 / 30 |
+| Topic pairing for grants and student clubs (pair 25) | 27 / 30 |
+
+Still wrong: pair 7 (S8 vs R2, judged Insufficient instead of Ambiguous), pair 24 (judged Contradiction; guardrails above added after this run), pair 15 (known limitation, see below).
 
 ## 5. Reflection
 
@@ -107,3 +121,4 @@ Repeated real-LLM runs showed that the same pair can be judged differently from 
   - A full document check takes several minutes.
   - The free Gemini tier can return 503 (overloaded) errors. We tried `gemini-3.5-flash-lite` to avoid them: it passed the clean test set (11/11) but scored 20/30 on real PDF text, versus 24/30 for `gemini-3.1-flash-lite`. We kept 3.1 and made `run_pipeline.py` skip a pair that hits a 503 so it can be re-run. **A newer model is not automatically better: check it on real data before switching.**
   - Results still vary slightly between runs, so the UI flags low-confidence cases for human review.
+  - **Renamed regulations (pair 15):** the new 學分抵認辦法 (R27) replaced the old 抵免科目規則 (R14) under a new name, and the new text never says the old one is repealed. The system only treats documents with the same title as old and new versions, so it cannot tell that R27 is the newer rule. We left this as a known limitation rather than adding a rule that only fits this pair.

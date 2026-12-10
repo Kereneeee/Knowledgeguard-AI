@@ -78,6 +78,22 @@ def doc_relation(docs: dict, a_id: str, b_id: str) -> list:
     return out
 
 
+PROGRAM_RE = re.compile(r"檢附|繳交|應繳|資料|文件|證明|資格|條件|金額|名額|時數|申請書|申請表|補助|助學金|獎學金")
+
+
+def _other_program(f, pair, docs) -> bool:
+    """兩份不同的校規、互相沒有引用，AI 拿「各自制度的申請資料、資格、金額」判矛盾（第 24 組：生活助學金 vs 助學金發給辦法）"""
+    if not docs:
+        return False
+    a, b = pair["a"]["doc_id"], pair["b"]["doc_id"]
+    da, db = docs.get(a) or {}, docs.get(b) or {}
+    if not (da.get("level") == db.get("level") == "校規") or _title_core(da.get("title")) == _title_core(db.get("title")):
+        return False
+    if doc_relation(docs, a, b):
+        return False                                                  # 有授權關係的交給 _delegation_added_only
+    return bool(PROGRAM_RE.search(str(f.get("reason") or "") + str(f.get("conflict_example") or "")))
+
+
 ADDED_RE = re.compile(r"另外|額外|多了|增加|加上|還要|還須|另須|未規定|沒有規定|未提及|沒有提到|沒寫|未明定|並未|核准|核可|同意|簽核|審議|審查|程序|流程|委員會")
 NUM_UNIT_RE = re.compile(r"(\d+|[一二三四五六七八九十兩]+)\s*(日|天|週|星期|學分|分|次|小時|個月|年)")
 
@@ -427,6 +443,15 @@ def check_finding(f, pair: dict, cmp: dict, docs: dict = None) -> list:
     if res == "Contradiction" and vague:                              # 第 7 組實測（12/5）：自己引了「特殊情形得酌予」還判矛盾
         problems.append(f"你引用的「{vague[0]}」用了「{VAGUE_RE.search(vague[0]).group(0)}」這種沒有明確標準的寫法（見第 2 步）。"
                         f"如果它就是正在比的那一點，result 要改成 Ambiguous；如果跟正在比的那一點無關，就不要引它，改引真正有衝突的原文")
+    vague_reason = VAGUE_RE.search(str(f.get("reason") or ""))
+    if res == "Consistent" and (vague or vague_reason):               # 第 7 組（詩媗 12/10 跑 30 組）：S8 第二、三點「原則上…得酌予」判成一致
+        word = VAGUE_RE.search(vague[0]).group(0) if vague else vague_reason.group(0)
+        problems.append(f"你的引用或理由裡有「{word}」這種沒有明確標準的寫法（見第 2 步）。如果它就是正在比的那一點，"
+                        f"讀不出真正的規定，就不能說兩份一致，result 要改成 Ambiguous；如果跟正在比的那一點無關，理由和引用都不要提它")
+    if res == "Contradiction" and _other_program(f, pair, docs):
+        a_t, b_t = (docs[pair[s_]["doc_id"]].get("title") for s_ in ("a", "b"))
+        problems.append(f"兩份是不同的校規（{a_t}／{b_t}），各自規定自己那個制度的申請資格、文件、金額，互相沒有引用。"
+                        f"不同制度要的東西不一樣，不算矛盾（見第 1 步：適用範圍不同）。只有兩段管的是同一個申請或同一件事、而且寫法互相衝突才算矛盾；否則改成 Consistent")
     if res == "Contradiction" and _delegation_added_only(f, pair, docs):
         x, y, core = _delegation_added_only(f, pair, docs)[0]
         problems.append(f"{x} 的內文寫了「{core}」，{y} 是依它授權訂的細則（見第 3 步「授權關係」）。細則多寫的條件、程序、審查或核准單位是補充，不算矛盾。"
@@ -910,6 +935,33 @@ if __name__ == "__main__":
          "R2": {"title": "輔仁大學學生請假規則(修正後全文)", "level": "校規", "full_text": "學生請假規則"}}, "R1", "R2"))
     expect("內文沒提到對方 → 沒有授權關係", not doc_relation(dict(DOCS_DEL, R10=dict(DOCS_DEL["R10"], full_text="第一條……"),
                                                                 R16=dict(DOCS_DEL["R16"], full_text="")), "R10", "R16"))
+
+    # 7h-12. 第 7 組（詩媗 12/10 跑 30 組）：S8 第二點「原則上…得酌予事後補辦」判成一致 → 重判成 Ambiguous
+    vc_bad = dict(vq, result="Consistent", authoritative=None, authority_basis=None, conflict_example=None,
+                  reason="S8 原則上事前申請、特殊情形得酌予事後補辦，與 R2 事前申請的精神一致", suggestion="無需修正")
+    vc_ok = dict(vq_ok)
+    seen = []
+    f = verify_pair(P_S8_R2, DOCS8, lambda p: seen.append(p) or json.dumps([vc_bad, vc_ok][len(seen) - 1], ensure_ascii=False))
+    expect("引了模糊字句卻判一致 → 重判，改對後判 Ambiguous", len(seen) == 2 and "沒有明確標準" in seen[1] and f["result"] == "Ambiguous")
+    plain_ok = dict(vc_bad, reason="兩份都規定公假要事前申請", evidence_quotes=["應於請假日前"])
+    expect("判一致、沒有模糊字句 → 不會被擋", not any("沒有明確標準" in x for x in check_finding(plain_ok, P_S8_R2, compare_docs(DOCS8["S8"], DOCS["R2"]), DOCS8)))
+    # 7h-13. 第 24 組：生活助學金（R21 第五條）vs 助學金發給辦法（R22 第六條），兩種補助要繳的資料不同 → 不是矛盾
+    P_PROG = {"a": {"doc_id": "R21", "location": "第五條", "text": "符合前條資格者,得於每學期本校公告受理申請期限內,填妥申請書並檢附下列各款文件…四、前一學期成績單。"},
+              "b": {"doc_id": "R22", "location": "第六條", "text": "應繳資料:一、申請表二、前一學期成績單(1 年級新生免附成績單)三、郵局儲簿影本"}}
+    DOCS_PROG = dict(DOCS, R21={"doc_id": "R21", "title": "輔仁大學生活助學金實施辦法", "level": "校規", "date": "2026-09-17", "term": None, "full_text": "生活助學金"},
+                     R22={"doc_id": "R22", "title": "輔仁大學助學金發給暨管理辦法", "level": "校規", "date": None, "term": None, "full_text": "助學金"})
+    prog_bad = {"topic": "申請應繳資料", "result": "Contradiction", "authoritative": None, "authority_basis": None,
+                "reason": "R21 要檢附所得清單和戶籍謄本，R22 只要申請表和郵局儲簿影本，應繳資料不同",
+                "evidence_quotes": ["填妥申請書並檢附下列各款文件", "郵局儲簿影本"], "suggestion": "需人工確認", "warnings": [],
+                "same_situation": True, "conflict_example": "例子：申請助學金的學生；A 要他交所得清單，B 只要申請表", "self_check": {"label_matches_reason": True}}
+    prog_ok = dict(prog_bad, result="Consistent", conflict_example=None, reason="兩種不同的補助，各自要的資料不同，適用範圍不同", suggestion="無需修正")
+    seen = []
+    f = verify_pair(P_PROG, DOCS_PROG, lambda p: seen.append(p) or json.dumps([prog_bad, prog_ok][len(seen) - 1], ensure_ascii=False),
+                    cmp={"same_title": False, "newer": None, "higher": None, "notes": []})
+    expect("兩種不同補助的應繳資料不同判矛盾 → 重判，改對後判 Consistent", len(seen) == 2 and "不同的校規" in seen[1] and f["result"] == "Consistent")
+    expect("系所公告 vs 校規（第 2 組那種）→ 不會被這條擋", not _other_program(prog_bad, {"a": {"doc_id": "S1"}, "b": {"doc_id": "R2"}}, DOCS_S1))
+    expect("同一份規定的新舊版 → 不會被這條擋", not _other_program(prog_bad, {"a": {"doc_id": "R1"}, "b": {"doc_id": "R2"}},
+                                                     {"R1": {"title": "輔仁大學學生請假規則", "level": "校規"}, "R2": {"title": "輔仁大學學生請假規則(修正後全文)", "level": "校規"}}))
 
     # 7i. 判矛盾卻拿標題當引用 → 提示會明確說「標題只能用來說明適用範圍不同」
     seen = []
