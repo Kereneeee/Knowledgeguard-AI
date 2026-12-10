@@ -32,7 +32,7 @@ import re
 
 from kg_tools.context_links import clause_topics, context_map, find_links
 from kg_tools.document_parser import body_passages
-from kg_tools.topics import NON_PAIRING, keyword_topics
+from kg_tools.topics import NON_PAIRING, keyword_topics, pairing_topics
 from verification_agent import LEVEL_RANK, compare_docs, norm
 
 DELETED = re.compile(r"^[(（]?\s*刪除\s*[)）]?[。.]?$")
@@ -82,8 +82,16 @@ def topic_pairs(doc_a, pas_a, doc_b, pas_b, topic=None, ai_a=None, ai_b=None, pe
     anchor（被檢查的那份，"a" 或 "b"）的每一段只留分數最高的幾組；另一份的段落如果最好的那組分數夠高也補留，
     避免漏配也避免送出太多組。回傳 (pairs, 刪掉的組數)"""
     ai_a, ai_b, linked_a, linked_b = ai_a or {}, ai_b or {}, linked_a or {}, linked_b or {}
-    tagged_a = [(p, passage_topics(p, ai_a.get(p["location"]), title_a, linked_a.get(p["location"]))) for p in pas_a]
-    tagged_b = [(p, passage_topics(p, ai_b.get(p["location"]), title_b, linked_b.get(p["location"]))) for p in pas_b]
+    # 助學金、學生社團這種「整份都在講」的大主題換成細項（topics.SUBTOPICS），不然每一條都跟每一條配
+    tag = lambda p, ai, title, linked: pairing_topics(passage_topics(p, ai.get(p["location"]), title, linked.get(p["location"])),
+                                                      p["text"], None if DELETED.match(norm(p["text"])) else title)
+    tagged_a = [(p, tag(p, ai_a, title_a, linked_a)) for p in pas_a]
+    tagged_b = [(p, tag(p, ai_b, title_b, linked_b)) for p in pas_b]
+    # 細項要兩份文件都有那個大主題才算：只有一邊順帶提到助學金、社團時，不能讓細項拉低其他主題的分數
+    parents = [{t.split("－")[0] for _, ts in tagged for t in ts if "－" in t} for tagged in (tagged_a, tagged_b)]
+    both = parents[0] & parents[1]
+    tagged_a, tagged_b = ([(p, [t for t in ts if "－" not in t or t.split("－")[0] in both]) for p, ts in tagged]
+                          for tagged in (tagged_a, tagged_b))
     n = len(tagged_a) + len(tagged_b)
     df = {}
     for _, ts in tagged_a + tagged_b:
@@ -95,7 +103,8 @@ def topic_pairs(doc_a, pas_a, doc_b, pas_b, topic=None, ai_a=None, ai_b=None, pe
     for pa, ta in tagged_a:
         for pb, tb in tagged_b:
             shared = [t for t in ta if t in tb and t not in NON_PAIRING]
-            if not shared or (topic and topic not in shared):
+            # topic 可以給細項，也可以給大主題（"助學金" 包含 "助學金－申請資格"）
+            if not shared or (topic and not any(t == topic or t.startswith(topic + "－") for t in shared)):
                 continue
             union = (set(ta) | set(tb)) - NON_PAIRING
             score = sum(weight[t] for t in shared) / sum(weight[t] for t in union)

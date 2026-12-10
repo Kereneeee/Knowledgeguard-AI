@@ -103,6 +103,9 @@
 - **「文件開頭」不參與配對**：不會出現在 `pairs`、`unmatched`，也不會出現在 `context` 裡。
 - 文件跑過 `rule_extraction` 的話，配對時會一起用 AI 標的主題。
 - 主題表在 `kg_tools/topics.py`（`passage_retrieval`、`search_passages`、`rule_extraction` 共用）。12/08 新增「英文能力檢定」（英文檢定、英語能力、英檢、多益／TOEIC、托福／TOEFL、雅思／IELTS、CEFR、全民英檢…）和「資訊能力」（資訊能力、資訊素養、程式語言機測）。主題清單也在 `rule_extraction` 的 prompt 裡，所以改主題表後重跑 `rule_extraction` 會重新呼叫 AI（快取對不上）。
+- **「助學金」「學生社團」**（12/10 新增）只用關鍵詞標，不放進 `rule_extraction` 的 prompt（`topics.KEYWORD_ONLY`），所以 prompt 不變、AI 快取繼續有效，不用重抽。
+  - 整份規定都在講這件事，配對時改用細項（`topics.SUBTOPICS`），`pairs` 的 `topic` 寫成 `"助學金－申請資格"`：助學金有申請資格、申請文件、名額與審查、金額與時數、服務與工作、停止或撤銷、經費來源；學生社團有社團類別、成立與登記、社團活動、負責人與指導老師、評鑑與解散、社團經費。一個細項都沒講到的段落（目的、法源）不配對。
+  - 細項要**兩份文件都有那個大主題**才算，不會影響其他文件的配對。參數 `topic` 給 `"助學金"` 或細項都可以。`search_passages` 仍用大主題。
 - 段落沒有任何主題詞時，沿用文件標題（公告類是主旨）裡的主題；聯絡方式、施行日期、已刪除的條文不沿用。
 - **`context`**：配對兩邊都有這個欄位，沒有就是 `[]`。內容是「同一份文件裡，跟這段有例外關係的段落原文」，
   格式是 `[{"location": "第九章第三點", "text": "……"}]`（只有這兩個欄位，就是珮君 `verification_agent` 支援的格式，`pair` 可以原樣傳給 `verify_pair`）。
