@@ -180,3 +180,16 @@ def test_ai_failure_in_one_group_keeps_others():
     assert got["P2"] == "ERROR" and got["P1"] == "Contradiction" and got["P3"] == "Outdated"
     out = run_pipeline.to_output(next(p for p in packets if p.pair_id == "P2"), report, trace)
     assert out["status"] == "error" and "AI 暫時無法使用" in out["error"]
+
+
+def test_missing_tool_stops_before_running():
+    """tools/list 查到 server 少了工具：一開始就停，並說少了哪個。"""
+    import pytest
+    old_cmd, old_need = run_pipeline.SERVER_CMD, run_pipeline.NEEDED_TOOLS
+    run_pipeline.SERVER_CMD = run_pipeline.STUB_SERVER
+    run_pipeline.NEEDED_TOOLS = old_need | {"no_such_tool"}
+    try:
+        with pytest.raises(run_pipeline.MissingToolsError, match="no_such_tool"):
+            asyncio.run(run_pipeline.run_all())
+    finally:
+        run_pipeline.SERVER_CMD, run_pipeline.NEEDED_TOOLS = old_cmd, old_need
