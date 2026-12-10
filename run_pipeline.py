@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 REAL_SERVER = [sys.executable, "-m", "kg_tools.server"]
 STUB_SERVER = [sys.executable, os.path.join(ROOT, "mcp_server_stub.py")]
 SERVER_CMD = REAL_SERVER
+NEEDED_TOOLS = {"document_parser", "passage_retrieval", "rule_extraction", "version_date_compare", "evidence_check"}
 MAX_RETRY = 1
 DOCS_DIR = os.environ.get("KG_DOCS", os.path.join(ROOT, "docs"))
 PASS_ENV = ("GEMINI_API_KEY", "KG_DB_PATH", "LLM_MODEL", "PYTHONIOENCODING")   # MCP 預設不把環境變數傳給 server
@@ -47,7 +48,24 @@ async def verify(tc, pk, ret, ext, ver):
         pk.findings = [ver._f(pk, None, None, "Insufficient", pk.need)]
 
 
+class MissingToolsError(RuntimeError):
+    pass
+
+
 async def run_all(ids=None, pairs=None, ver=None):
+    """MCP 連線會把裡面的錯誤包成 ExceptionGroup（訊息只剩 TaskGroup），工具缺少時拆出原本的錯誤。"""
+    try:
+        return await _run_all(ids, pairs, ver)
+    except BaseExceptionGroup as eg:
+        missing = eg.subgroup(MissingToolsError)
+        while isinstance(missing, BaseExceptionGroup):
+            missing = missing.exceptions[0]
+        if missing:
+            raise missing from None
+        raise
+
+
+async def _run_all(ids=None, pairs=None, ver=None):
     """pairs：{組別: (文件A, 文件B, 正確答案或 None[, {"a": 路徑, "b": 路徑}])}；不給就用答案表（假工具時用 stub_data）。
     回傳 (report, trace, packets)。packets 用回傳值、不放在共用變數，網頁同時有兩個人按分析也不會互相蓋掉。"""
     if pairs is None:
@@ -59,6 +77,10 @@ async def run_all(ids=None, pairs=None, ver=None):
     async with stdio_client(params) as (r, w):
         async with ClientSession(r, w) as session:
             await session.initialize()
+            # tools/list：先問 server 有哪些工具，少了 Agent 會用到的就直接停，不要跑到一半才出錯
+            have = {t.name for t in (await session.list_tools()).tools}
+            if missing := sorted(NEEDED_TOOLS - have):
+                raise MissingToolsError(f"MCP server 少了這些工具：{', '.join(missing)}")
             tc = ToolClient(session)
             jobs = []
             # 第一階段：每組先做 Retrieval＋Extraction。rule_extraction 的 AI 呼叫在 server 那邊，
