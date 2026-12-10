@@ -66,6 +66,41 @@ def test_checkpoint_group28_R26_R29(P):
     assert ("R26", "第四條", "R29", "資訊能力") in pair_set(r)
 
 
+def test_group24_R21_R22_aid_subtopics(P):
+    # R21、R22 整份都在講助學金：要照細項配，不能每一條都跟每一條配、分數全是 1.0
+    r = retrieve(P["R21"], P["R22"])
+    got = pair_set(r)
+    for a, b in (("第三條", "第四條"), ("第四條", "第三條"), ("第五條", "第六條"), ("第六條", "第七條"), ("第七條", "第十條")):
+        assert ("R21", a, "R22", b) in got                       # 經費、資格、文件、審查、金額與停止
+    assert ("R21", "第四條", "R22", "第六條") not in got          # 資格 ↔ 應繳資料，不是同一件事
+    assert not any("第一條" in (x["a"]["location"], x["b"]["location"]) for x in r["pairs"])   # 法源依據
+    assert len(got) <= 15 and len({x["score"] for x in r["pairs"]}) > 1
+    assert "助學金" not in {t for x in r["pairs"] for t in x["topic"].split("、")}
+    # topic 可以給大主題，也可以給細項
+    assert pair_set(retrieve(P["R21"], P["R22"], topic="助學金")) == got
+    assert pair_set(retrieve(P["R21"], P["R22"], topic="助學金－經費來源")) == {("R21", "第三條", "R22", "第四條")}
+
+
+def test_group25_R23_S4_clubs(P):
+    got = pair_set(retrieve(P["R23"], P["S4"]))
+    assert ("R23", "第三條", "S4", "第八章") in got               # 社團分類 ↔ 社團類型
+    assert {x[3] for x in got} == {"第八章"}                      # 第一章第二點只是處室業務列舉，不配
+
+
+def test_subtopics_do_not_affect_other_docs(P):
+    # S9 順帶提到就學補助，R3 沒有助學金：R3 vs S9 不會出現細項，S4 第八章跟 S1 還是用公假配
+    for a, b in (("R3", "S9"), ("S1", "S4")):
+        assert not any("－" in x["topic"] for x in retrieve(P[a], P[b])["pairs"])
+
+
+def test_keyword_only_topics_not_in_prompt():
+    # 助學金、學生社團只用關鍵詞，不進 rule_extraction 的 prompt：prompt 變了，所有 AI 快取都會失效
+    assert not {"助學金", "學生社團"} & set(TOPICS)
+    assert keyword_topics("清寒學生得申請助學金") == ["助學金"]
+    assert keyword_topics("輔導學生之課外活動") == ["學生社團"]
+    assert keyword_topics("負責生活輔導、課外活動、衛生保健等業務") == []
+
+
 def test_new_topics_keywords():
     assert keyword_topics("須通過全民英檢中級或多益 TOEIC 550 分") == ["英文能力檢定"]
     assert "英文能力檢定" in keyword_topics("ＴＯＥＦＬ ｉＢＴ 72 分")                 # 全形字母 NFKC 後也抓得到

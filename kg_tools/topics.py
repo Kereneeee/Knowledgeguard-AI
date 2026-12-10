@@ -43,10 +43,38 @@ TOPIC_KEYWORDS = {
     "宿舍管理組織": [r"設.{0,4}管理員", r"自治幹部", r"宿舍輔導教官", r"宿舍服務中心(策劃|負責)", r"宿舍會議"],
     "退宿": [r"退宿", r"遷出", r"遷離"],
     "獎懲": [r"獎懲", r"嘉獎", r"小功", r"大功", r"申誡", r"小過", r"大過", r"改過銷過", r"勒令退宿"],
+    # 助學金、學生社團：整份規定都在講這件事，只標大主題等於沒分類，配對時改用 SUBTOPICS 的細項（見 pairing_topics）
+    "助學金": [r"助學金", r"就學補助", r"清寒", r"弱勢(學生)?助學", r"助學計畫"],
+    # 「課外活動」前後是頓號＝只是處室業務列舉裡的一項（「生活輔導、課外活動、衛生保健」），不算在講社團
+    "學生社團": [r"社團", r"(?<!、)課外活動(?!、)"],
     "附則": [r"(會議|會)通過.{0,12}(施行|實施)", r"未盡事宜", r"未規定者"],
     "聯絡資訊": [r"^.{0,8}如有疑問"],
 }
-TOPICS = list(TOPIC_KEYWORDS)
+# 只用關鍵詞標、不放進 rule_extraction 的 prompt：prompt 一個字都不變，既有的 AI 快取才繼續有效，不會重新呼叫 Gemini
+KEYWORD_ONLY = {"助學金", "學生社團"}
+TOPICS = [t for t in TOPIC_KEYWORDS if t not in KEYWORD_ONLY]
+
+# 大主題的細項，只在 passage_retrieval 配對時用（學生問答的搜尋仍用大主題）。
+# 用詞是一般助學、社團規定的共通說法；很多詞（申請、名額）別的規定也有，所以段落屬於那個大主題才看
+SUBTOPICS = {
+    "助學金": {
+        "申請資格": [r"申請(資格|對象|條件)", r"符合.{0,8}條件", r"家境.{0,4}清寒", r"家庭年?(所得|收入)"],
+        "申請文件": [r"檢附", r"應繳(資料|文件|證件)", r"申請(書|表)"],
+        "名額與審查": [r"名額", r"審查", r"審議(?!通過)", r"甄選", r"遴選"],
+        "金額與時數": [r"(給與|核發|發給|補助).{0,15}元", r"待遇", r"(補助|助學金)(金額|標準)", r"每[月週].{0,10}小時", r"工作時間"],
+        "服務與工作": [r"服務學習", r"工作(項目|內容|要項)"],
+        "停止或撤銷": [r"(停止|取消|撤銷|喪失|終止).{0,6}(資格|發給|發放|補助|助學金)", r"不得.{0,15}申請", r"追(繳|回)"],
+        "經費來源": [r"經費來源", r"所需經費.{0,4}由"],
+    },
+    "學生社團": {
+        "社團類別": [r"社團.{0,12}(分為|分成|類別|種類|分類)", r"([一-鿿]{2,3}性、){2,}"],
+        "成立與登記": [r"成立", r"登記"],
+        "社團活動": [r"(舉辦|辦理|參加).{0,10}活動", r"活動(申請|計畫)", r"博覽會"],
+        "負責人與指導老師": [r"負責人", r"指導老師"],
+        "評鑑與解散": [r"評鑑", r"解散", r"撤銷"],
+        "社團經費": [r"經費", r"預算", r"募款", r"捐贈"],
+    },
+}
 
 # 「附則」（施行日期、未盡事宜）和「聯絡資訊」不拿來配對；段落本身不刪
 # 「適用順序」「特別規定」不算附則：例外條款會改變其他段落怎麼適用，由 context_links.py 連到相關段落
@@ -56,3 +84,14 @@ NON_PAIRING = {"附則", "聯絡資訊"}
 def keyword_topics(text: str) -> list:
     t = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
     return [topic for topic, pats in TOPIC_KEYWORDS.items() if any(re.search(p, t) for p in pats)]
+
+
+def pairing_topics(topics: list, text: str, inherited=None) -> list:
+    """配對用的主題：有細項的大主題（段落自己的，或標題的 inherited）換成段落真的有講到的細項「助學金－申請資格」；
+    一個細項都沒講到（目的、法源依據、只是順帶提到）就不標，不拿來配對。其他主題不變"""
+    t = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
+    out = [x for x in topics if x not in SUBTOPICS]
+    for parent, subs in SUBTOPICS.items():
+        if parent in topics or parent in (inherited or []):
+            out += [f"{parent}－{name}" for name, pats in subs.items() if any(re.search(p, t) for p in pats)]
+    return out
