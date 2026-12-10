@@ -41,6 +41,7 @@ KnowledgeGuard AI 幫學校規定找出「互相矛盾」與「已過期」的�
 ### 2.1 Pattern: Orchestrator + Specialist Agents
 `system2.py` (web backend) and `run_pipeline.py` (batch evaluation) form the **MCP Client orchestrator**. They start the MCP Server (`kg_tools.server`, stdio transport), and the agents in `agents.py` call tools only through MCP (`ToolClient.call()`).
 - Agents pass a small **Packet** to each other: passage IDs, the selected passage text and extracted rule fields. Whole documents are never passed (context management).
+- **Dynamic tool discovery:** after connecting, the client calls `tools/list` (`session.list_tools()`) and checks that the 5 tools the agents need are all there (`document_parser`, `passage_retrieval`, `rule_extraction`, `version_date_compare`, `evidence_check`). If one is missing, it stops at once and names it, instead of failing halfway through a run.
 - Every tool call is logged in a trace, and the web UI shows that trace.
 
 **Document check (文件檢查) flow:**
