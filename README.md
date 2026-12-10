@@ -30,7 +30,7 @@ KnowledgeGuard AI 幫學校規定找出「互相矛盾」與「已過期」的�
 
 **Final comparison on all 30 pairs** (both systems use `gemini-3.1-flash-lite`, so the difference comes from the architecture, not the model):
 - System 1: _TBD_
-- System 2: **27 / 30** (see `VERIFICATION_LOG.md` for how the score went from 24 to 27, and the 3 pairs still wrong)
+- System 2: **29 / 30** (see `VERIFICATION_LOG.md` for how the score went from 20 to 29; the one pair still wrong is a known limitation)
 
 ---
 

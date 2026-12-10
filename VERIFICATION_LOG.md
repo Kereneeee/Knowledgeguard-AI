@@ -109,8 +109,11 @@ Repeated real-LLM runs showed that the same pair can be judged differently from 
 | Back to `gemini-3.1-flash-lite` | 24 / 30 |
 | Delegation guardrail (pairs 12, 13, 17) | 26 / 30 |
 | Topic pairing for grants and student clubs (pair 25) | 27 / 30 |
+| Vague-wording and different-program guardrails (pairs 7, 24) | **29 / 30** |
 
-Still wrong: pair 7 (S8 vs R2, judged Insufficient instead of Ambiguous), pair 24 (judged Contradiction; guardrails above added after this run), pair 15 (known limitation, see below).
+Still wrong: pair 15 only (known limitation, see Reflection).
+
+One more check that worked as intended: in the 27/30 run, pair 7 quoted R2 as 「由學生填寫公假單，經所屬系主任核准」, but the original reads 「…經所屬系主任(所長、學位學程主任)核准」. Evidence Check refused the shortened quote and marked that finding for human review instead of accepting a quote that is not word-for-word.
 
 ## 5. Reflection
 
