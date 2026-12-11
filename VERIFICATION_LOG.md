@@ -15,7 +15,8 @@ This log records how we found failures in our first prototype (System 1, a singl
 ## 1. System 1 Flaws & Failure Cases
 
 System 1 (`kg_core.py`, midterm) was tested on 2026-10-30 and re-checked on 2026-11-30.
-- **Score:** 3 / 10 correct, 2 partially correct, 5 wrong.
+- **Score (midterm):** 3 / 10 correct, 2 partially correct, 5 wrong. After fixing swapped R1/R9 files and re-running pairs 1 and 9, it is 4 correct + 1 partially correct.
+- **Final re-run on all 30 pairs (`gemini-3.1-flash-lite`):** 19 / 30 (+1 partially correct). It caught only 2 of the 7 real problems (+1 partially correct) and raised 6 false alarms on the 23 consistent pairs. System 2: 29 / 30, 6 / 7 caught, 0 false alarms.
 - Every pair got 5 chunk-level results, picked by vector similarity.
 
 | ID | Pair | System 1 output | Expected | Error type |
