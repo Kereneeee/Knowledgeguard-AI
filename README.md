@@ -5,6 +5,13 @@
 KnowledgeGuard AI checks university regulations for **contradictions and outdated versions**, and answers students' questions with **cited, up-to-date rules**.
 KnowledgeGuard AI 幫學校規定找出「互相矛盾」與「已過期」的條文，並用「有出處、是現行版本」的規定回答學生的問題。
 
+> ### ⚠️ Documents S1–S8 are simulated. They are NOT real university announcements.
+>
+> - **R files** (`docs/真實規定`) are real, publicly available regulations of Fu Jen Catholic University.
+> - **S1–S8** (`docs/模擬文件`) are **mock notices written by our team for testing**. We deliberately planted errors in them, such as contradictions, outdated rules and vague wording. The university never published this content. They use the names of real departments and offices, but their content is fictional.
+> - The mock notices are used **only to test whether the system can find these errors**. Do not treat them as real rules.
+> - **Exception:** `S9` (the 115-1 registration guide, in `docs/真實規定`) is a real university document, despite its S prefix.
+
 ---
 
 ## 1. Project Overview & Core Pain Points 專題簡介與核心痛點
