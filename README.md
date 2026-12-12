@@ -145,6 +145,9 @@ python grade.py --system 2        # score System 2 against the answer key → gr
 python run_pipeline.py --stub     # check the agent flow with fake tools, no API key needed
 python -m kg_tools.server         # start the MCP server on its own (stdio)
 python try_verify.py              # test the Verification Agent on 11 fixed passage pairs
+python verification_agent.py      # 59 self-tests for the verification checks, no API key needed
+python run_tests.py               # run System 1 on all 30 pairs → results/
+python grade.py --system 1        # score System 1
 python -m pytest -q               # unit tests
 ```
 
@@ -172,11 +175,47 @@ On Windows, if Smart App Control blocks a DLL (pymupdf, grpc or jiter), run thin
 
 ## 5. Team Contribution Table 組員分工
 
-| 組員 Name | 學號 Student ID | 負責 Responsibilities |
+| 組員 | 學號 Student ID | 負責 Role |
 |---|---|---|
-| 廖珮君 | 413402356 | Web UI, verification rules and checks, Q&A prompt |
+| 廖珮君 | 413402356 | Web UI, verification rules and checks, README |
 | 歐耘卉 | 413402150 | MCP server and tools (incl. Q&A search), System 1 |
-| 彭詩媗 | 413402045 | Agent workflow, orchestration, batch evaluation |
-| 胡廷安 | 411422340 | Document library, answer key, verification log, poster and slides |
+| 彭詩媗 | 413402045 | Agent workflow, evaluation |
+| 胡廷安 | 411422340 | Test documents, poster, slides |
 
-Main files: 廖珮君 `app_system2.py`, `verification_agent.py`, `try_verify.py`, `qa_llm.py`; 歐耘卉 `kg_tools/`, `kg_core.py`; 彭詩媗 `agents.py`, `system2.py`, `run_pipeline.py`; 胡廷安 `docs/`.
+What each of us built:
+
+**廖珮君**
+- Verification Agent (`verification_agent.py`): the verdict prompt and the code checks that run after every LLM verdict. That covers label and reason consistency, the "concrete student covered by both rules" check plus the overlap re-check, vague wording, approver wording, threshold wording, different entry years, delegated regulations and different programs. These checks fixed pairs 7, 12, 13, 17 and 24. Wrote `try_verify.py` (11 fixed passage pairs) and 59 unit tests for the checks.
+- Web app (`app_system2.py`): document check, student Q&A and the helper bot. Includes the side-by-side evidence view with highlighted quotes, the PDF preview, the old-version labels and the profile (department / entry year) prompts.
+- Student Q&A answer prompt (`qa_llm.py`): cite passages, give next steps and who to ask, and only show old versions related to the question.
+- Evaluation: `grade.py` (automatic scoring against the answer key); reviewed the 30-pair answer key against the original PDFs; spot-checked the rule extraction results; fixed the swapped R1/R9 files.
+- Made the backend run on Windows (lazy-loaded dependencies, fallback when a DLL is blocked).
+- This README, `VERIFICATION_LOG.md` and the architecture diagram.
+- Midterm: prepared the test documents (the mock notices S1–S8 and the first real regulations R1–R9) and the first 10-pair answer key.
+
+**歐耘卉**
+- System 1 (`kg_core.py`, `run_tests.py`): the midterm prototype, extended to all 30 pairs for the final comparison.
+- MCP server and all tools (`kg_tools/`, documented in `INTERFACE.md`):
+  - `document_parser`: splits 35 documents by article, chapter and item; reads dates, issuer and authority level from the content; marks hidden instructions.
+  - `rule_extraction`: rule fields and topic tags, revised after spot-check feedback.
+  - `passage_retrieval`, `version_date_compare` (including the different-entry-year flag) and `evidence_check`.
+  - `search_passages`: the student Q&A search, with library sync, old versions listed separately and department / entry-year matching.
+  - `save_result`, `get_result`, `list_results`: results stored in SQLite with history.
+- Topic tables for pairing, the LLM cache with file locking, and Gemini timeout handling.
+
+**彭詩媗**
+- Agent layer (`agents.py`): built the System 2 skeleton and the Retrieval, Extraction, Verification and Integration agents, first on real documents and then connected to the MCP tools. Agents pass passages and exception clauses to each other in a small packet.
+- The retry loop: when the Verification Agent finds the evidence insufficient, the case goes back to the Retrieval Agent with more candidates.
+- Orchestration (`system2.py`, `run_pipeline.py`): the web backend and batch runs; startup `tools/list` check; a pair that hits a Gemini 503 or timeout no longer stops the whole run.
+- Web upload edge cases: the same file uploaded twice, and document headers kept out of pairing.
+- Connected the student Q&A pipeline: follow-up questions, "no applicable version", Gemini answer, `evidence_check` on quotes and old-version notes, plus a note when no quote can be confirmed.
+- Saved results to the database from both batch runs and web uploads.
+- Ran the full 30-pair evaluations and compared the two Gemini models.
+- Midterm slides.
+
+**胡廷安**
+- Expanded the document library for the final with real Fu Jen regulations (R10–R30, S9) and the office contact table.
+- Expanded the answer key and document list from 10 to 30 labelled pairs (`docs/答案表與文件清單.xlsx`).
+- Wrote the System 1 verification log (`docs/Group_02_KnowledgeGuard_AI_Verification_Log_v1.2.xlsx`, 14 cases).
+- Poster and final slides.
+- Midterm demo video.

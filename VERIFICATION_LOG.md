@@ -88,14 +88,15 @@ The System 2 outputs below come from `python try_verify.py` (2026-12-05, `gemini
 
 ## 4. Guardrails Added During System 2 Testing
 
-Repeated real-LLM runs showed that the same pair can be judged differently from run to run. Each new failure pattern became a code-level check (plus a unit test in `verification_agent.py`, 40/40 passing) instead of only a longer prompt:
+Repeated real-LLM runs showed that the same pair can be judged differently from run to run. Each new failure pattern became a code-level check (plus a self-test in `verification_agent.py`, 59/59 passing) instead of only a longer prompt:
 
 | Observed failure | Added check |
 |---|---|
 | LLM said the situations differ (`same_situation: false`) but still labelled Contradiction | Contradiction/Outdated with `same_situation: false` → re-judge |
 | Contradiction without a concrete example, or with a hedged one ("if we assume…") | Requires a concrete `conflict_example` with no hypothetical wording |
 | Used a document title or header to claim "different scope" between a department notice and a school-wide rule | Titles/headers may only support Consistent, and never against school-wide or office rules |
-| Treated "submit the application to the teacher" as "approved by the teacher" | Prompt rule: who receives an application is not who approves it |
+| Treated "submit the application to the teacher" as "approved by the teacher" | Prompt rule, then a code check: if the reason talks about who approves but one passage only says where to submit the application, re-judge |
+| Judged two department rules for different entry years (pair 27) as old and new versions | When `version_date_compare` reports `different_cohort`, Outdated and Contradiction are both re-judged |
 | Treated 「未達50分」 vs 「50分以下」 as different thresholds | Same threshold number + edge-case reasoning → re-judge |
 | Quoted vague wording but labelled Contradiction | Vague quote + Contradiction → re-judge (Ambiguous or a different quote) |
 | Quoted vague wording ("in principle", "at discretion") but labelled Consistent (pair 7) | Vague quote or vague reason + Consistent → re-judge |
