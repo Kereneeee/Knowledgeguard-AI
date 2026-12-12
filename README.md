@@ -175,7 +175,7 @@ On Windows, if Smart App Control blocks a DLL (pymupdf, grpc or jiter), run thin
 | 組員 Name | 學號 Student ID | 負責 Responsibilities |
 |---|---|---|
 | 廖珮君 | 413402356 | Web UI, verification rules and checks, Q&A prompt |
-| 歐耘卉 | 413402150 | MCP server and tools, System 1 |
+| 歐耘卉 | 413402150 | MCP server and tools (incl. Q&A search), System 1 |
 | 彭詩媗 | 413402045 | Agent workflow, orchestration, batch evaluation |
 | 胡廷安 | 411422340 | Document library, answer key, verification log, poster and slides |
 
