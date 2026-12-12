@@ -5,6 +5,20 @@ import asyncio
 from agents import VerificationAgent, split_pid
 
 
+def _drop_same(warnings: list) -> list:
+    """前面的程式檢查已經說過「引用跟原文對不上」，這裡要講同一件事，就把舊的那一句拿掉（其他原因保留）"""
+    out = []
+    for w in warnings:
+        head, sep, body = w.partition("需人工確認：")
+        if sep and "跟原文對不上" in body:
+            rest = [x for x in body.split("；") if "跟原文對不上" not in x]
+            if rest:
+                out.append(head + sep + "；".join(rest))
+        elif "跟原文對不上" not in w:
+            out.append(w)
+    return out
+
+
 class LLMVerificationAgent(VerificationAgent):
     name = "Verification Agent"
 
@@ -72,10 +86,11 @@ class LLMVerificationAgent(VerificationAgent):
             return                                   # 都找得到；引文件開頭只用在判「適用範圍不同」→ 接受
         if chk["supported"] is False:
             bad = "、".join(f"「{q}」" for q in chk.get("unsupported_quotes", []))
-            why = f"Evidence Check 找不到引用的原文 {bad}"
+            why = f"AI 引用的 {bad} 跟原文對不上（例如少了括號裡的字）"
         else:                                        # 判矛盾、過期等，卻拿文件開頭當證據
             bad = "、".join(f"「{q}」" for q in header_q)
-            why = f"引用 {bad} 只在文件開頭（標題、主旨），只能用來說明適用範圍不同，不能當 {f['result']} 的證據"
-        f["warnings"] = f.get("warnings", []) + [f"{why}，原本判 {f['result']}，改為證據不足，需人工確認"]
+            why = f"AI 引用的 {bad} 只在文件標題或文件開頭，不能當作段落內容的證據"
+        zh = {"Contradiction": "矛盾", "Outdated": "過期", "Ambiguous": "模糊", "Consistent": "一致"}.get(f["result"], f["result"])
+        f["warnings"] = _drop_same(f.get("warnings", [])) + [f"{why}，原本判{zh}，改為證據不足，需人工確認"]
         f["result"], f["authoritative"], f["authority_basis"] = "Insufficient", None, None
         f.setdefault("checks", {})["evidence_cited"] = False

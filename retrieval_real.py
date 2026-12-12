@@ -125,7 +125,7 @@ def match_topic(a, b, k=3, min_sim=0.08, mutual=False):
     return sorted(pairs, key=lambda x: -x[0])[:k]
 
 
-def pick_topic_pairs(cands, pas_a, pas_b, doc_a, k=6):
+def pick_topic_pairs(cands, pas_a, pas_b, doc_a, k=6, anchor_a=None):
     """Agent 端的挑選（Context Management）：passage_retrieval 給的是「所有該比的候選」，
     這裡用 _scores 重新排序，被檢查的那份（段落較少的）每段只留最相關的一組，再取前 k 組。
     cands：工具回傳的 pairs；pas_a、pas_b：doc_a、doc_b 的全部段落 [{location, text}]。
@@ -140,7 +140,8 @@ def pick_topic_pairs(cands, pas_a, pas_b, doc_a, k=6):
     S = _scores(pa, pb)
     ia = {p["location"]: i for i, p in enumerate(pa)}
     ib = {p["location"]: i for i, p in enumerate(pb)}
-    anchor_a = len(pa) <= len(pb)                             # 段落少的那份是被檢查的
+    if anchor_a is None:                                      # 沒指定時：段落少的那份是被檢查的
+        anchor_a = len(pa) <= len(pb)
     best, ctx_best = {}, {}
     for c in cands:
         if c["a"]["doc_id"] != doc_a:                         # 統一成 a = doc_a

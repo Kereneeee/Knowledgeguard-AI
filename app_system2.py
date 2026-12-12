@@ -587,7 +587,9 @@ def render_check_result(data: dict):
         parts.append(f'<div class="meta">應以 <b>{doc_name(fv["authoritative"], docs)}</b> 為準'
                      f'　·　依據：{esc(fv.get("authority_basis") or "—")}</div>')
     parts.append("</div>")
-    parts += [note(esc(w), "amber", ICON_ALERT) for w in fv.get("warnings", [])]  # 需要人工確認的提醒
+    in_cards = {w for f in data.get("findings", []) for w in f.get("warnings", [])}
+    parts += [note(esc(w), "amber", ICON_ALERT) for w in fv.get("warnings", [])
+              if w not in in_cards]                              # 整組層級的提醒；各筆的提醒只放在那張卡片裡，不重複
     parts += [note(f"{esc(d['doc_id'])} 裡偵測到要求系統改變判斷的文字，系統已忽略，不會照做。", "red", ICON_LOCK)
               for d in docs.values() if d.get("injection_detected")]            # 文件裡藏了指令
     show("".join(parts))                                         # 整組最終判斷＋提醒，放在同一塊
@@ -604,8 +606,17 @@ def render_check_result(data: dict):
 
     order = list(LABEL)
     ranked = sorted(findings, key=lambda f: order.index(f["result"]) if f.get("result") in order else 99)
-    for n, f in enumerate(ranked):
+    issues = [f for f in ranked if f.get("result") != "Consistent"]
+    same = [f for f in ranked if f.get("result") == "Consistent"]
+    if not issues or not same:                                   # 全部一致、或沒有一致的：照順序全部顯示
+        for n, f in enumerate(ranked):
+            render_finding(f, docs, n)
+        return
+    for n, f in enumerate(issues):                               # 有問題的放上面
         render_finding(f, docs, n)
+    with st.expander(f"另外 {len(same)} 筆比對結果一致（點開看）"):  # 一致的收起來，畫面先看到重點
+        for n, f in enumerate(same, start=len(issues)):
+            render_finding(f, docs, n)
 
 
 def render_finding(f: dict, docs: dict, n: int):

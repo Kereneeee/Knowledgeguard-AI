@@ -120,10 +120,25 @@ class RetrievalAgent:
         return [{**p, "a": {**p["a"], "text": _strip(p["a"]["text"])}, "b": {**p["b"], "text": _strip(p["b"]["text"])}}
                 for p in pairs[:MAX_FINDINGS]]
 
+    def _anchor_a(self, pk):
+        """被檢查的那份（每段只留一組的那份）要固定，不能看上傳順序。
+        原本規則不變：段落少的那份。只有段落數一樣時（例如 S1、R2 都是 9 段），才改看層級低的那份，再一樣就看標題，
+        不再因為誰先上傳就換人（12/12 實測：R2+S1 和 S1+R2 配出不同的段落）"""
+        from verification_agent import LEVEL_RANK
+        na, nb = len(self._passages[pk.doc_a]), len(self._passages[pk.doc_b])
+        if na != nb:
+            return na < nb
+        ra, rb = (LEVEL_RANK.get(pk.docs.get(d, {}).get("level"), 0) for d in (pk.doc_a, pk.doc_b))
+        if ra != rb:
+            return ra < rb
+        return (pk.docs.get(pk.doc_a, {}).get("title") or "") <= (pk.docs.get(pk.doc_b, {}).get("title") or "")
+
     def _topic(self, pairs, pk):
         """不同文件：重新排序工具給的候選，每段只留最相關的一組；長段落只送跟對方最像的那一款。"""
         out = []
-        for score, p in pick_topic_pairs(pairs, self._passages[pk.doc_a], self._passages[pk.doc_b], pk.doc_a, k=MAX_FINDINGS):
+        anchor_a = self._anchor_a(pk)
+        for score, p in pick_topic_pairs(pairs, self._passages[pk.doc_a], self._passages[pk.doc_b], pk.doc_a,
+                                         k=MAX_FINDINGS, anchor_a=anchor_a):
             sides = {}
             for me, other in (("a", "b"), ("b", "a")):     # 對方的 context（特別規定）也算進去，例外條款才挑得到對的那一款
                 ref = p[other]["text"] + "".join(c["text"] for c in p[other].get("context") or [])

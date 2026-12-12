@@ -145,7 +145,7 @@ python grade.py --system 2        # score System 2 against the answer key → gr
 python run_pipeline.py --stub     # check the agent flow with fake tools, no API key needed
 python -m kg_tools.server         # start the MCP server on its own (stdio)
 python try_verify.py              # test the Verification Agent on 11 fixed passage pairs
-python verification_agent.py      # 59 self-tests for the verification checks, no API key needed
+python verification_agent.py      # 62 self-tests for the verification checks, no API key needed
 python run_tests.py               # run System 1 on all 30 pairs → results/
 python grade.py --system 1        # score System 1
 python -m pytest -q               # unit tests
@@ -185,7 +185,7 @@ On Windows, if Smart App Control blocks a DLL (pymupdf, grpc or jiter), run thin
 What each of us built:
 
 **廖珮君**
-- Verification Agent (`verification_agent.py`): the verdict prompt and the code checks that run after every LLM verdict. That covers label and reason consistency, the "concrete student covered by both rules" check plus the overlap re-check, vague wording, approver wording, threshold wording, different entry years, delegated regulations and different programs. These checks fixed pairs 7, 12, 13, 17 and 24. Wrote `try_verify.py` (11 fixed passage pairs) and 59 unit tests for the checks.
+- Verification Agent (`verification_agent.py`): the verdict prompt and the code checks that run after every LLM verdict. That covers label and reason consistency, the "concrete student covered by both rules" check plus the overlap re-check, vague wording, approver wording, threshold wording, different entry years, delegated regulations and different programs. These checks fixed pairs 7, 12, 13, 17 and 24. Wrote `try_verify.py` (11 fixed passage pairs) and 62 unit tests for the checks.
 - Web app (`app_system2.py`): document check, student Q&A and the helper bot. Includes the side-by-side evidence view with highlighted quotes, the PDF preview, the old-version labels and the profile (department / entry year) prompts.
 - Student Q&A answer prompt (`qa_llm.py`): cite passages, give next steps and who to ask, and only show old versions related to the question.
 - Evaluation: `grade.py` (automatic scoring against the answer key); reviewed the 30-pair answer key against the original PDFs; spot-checked the rule extraction results; fixed the swapped R1/R9 files.

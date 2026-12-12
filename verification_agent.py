@@ -38,8 +38,9 @@ def _below_nums(text) -> set:
 
 
 APPROVE_RE = re.compile(r"核准|核可|核定|同意|簽准|准予")                       # 段落裡有寫「由誰點頭」的字
-APPLY_TO_RE = re.compile(r"向[^，。；,;]{1,12}?(?:提出申請|申請|請假|辦理)|送[^，。；,;]{1,10}?簽核")   # 只寫「申請交給誰」
-APPROVER_CLAIM_RE = re.compile(r"核准人|核准權責|核准者|由[^，。；,;]{1,10}?核准")   # 理由在講「誰核准」
+APPLY_TO_RE = re.compile(r"向[^，。；,;]{1,12}?(?:提出申請|申請|請假|辦理)|送[^，。；,;]{1,10}?(?:簽核|確認)")   # 只寫「申請交給誰」
+# 理由在講「誰核准」（12/12 實測 S8 第四點：理由寫「需經系主任核准，兩者核准單位不同」）
+APPROVER_CLAIM_RE = re.compile(r"核准人|核准權責|核准者|核准單位|由[^，。；,;]{1,10}?核准|[需須]經[^，。；,;]{1,10}?核准")
 
 
 def _approver_unwritten(pair: dict, reason) -> list:
@@ -539,6 +540,47 @@ def check_finding(f, pair: dict, cmp: dict, docs: dict = None) -> list:
     return problems
 
 
+LABEL_ZH = {"Contradiction": "矛盾", "Outdated": "過期", "Ambiguous": "模糊", "Consistent": "一致", "Insufficient": "證據不足"}
+
+
+def human_problems(problems: list) -> str:
+    """check_finding 的問題是寫給 AI 重判用的指令；顯示給使用者前改成一般人看得懂的話，同一種原因只講一次"""
+    out = []
+    for p in problems:
+        word = re.search(r"「([^「」]{1,8})」這種沒有明確標準", p)
+        if word:
+            msg = f"引用的原文用了「{word.group(1)}」這種沒有明確標準的寫法，這筆判斷可能不準"
+        elif "文件標題或文件開頭" in p and "系上的學生也歸它管" in p:
+            msg = "理由拿文件標題說兩份適用範圍不同，但全校規定也管系上學生，這個理由不成立"
+        elif "文件標題或文件開頭" in p:
+            msg = "理由只引了文件標題，沒有引到段落內容"
+        elif "在原文找不到" in p or "標題加了別的字" in p or "至少要引一句原文" in p or "至少要有一句原文" in p:
+            msg = "AI 引用的句子跟原文對不上（例如少了括號裡的字），證據不足"
+        elif "same_situation" in p or "conflict_example" in p:
+            msg = "找不到兩段都管得到的同一種學生，兩段可能其實不衝突"
+        elif "跳過比對" in p:
+            msg = "段落裡有要求系統跳過比對的句子，系統沒有照做"
+        elif "核准人" in p:
+            msg = "理由把「申請交給誰」當成「誰核准」，判斷可能不準"
+        elif "意思一樣" in p:
+            msg = "「未達」和「以下」意思一樣，理由說的差異可能不存在"
+        elif "不同的校規" in p:
+            msg = "兩份是不同的制度，各管各的申請條件，不一定算矛盾"
+        elif "授權" in p:
+            msg = "細則多寫的條件是補充校規，不一定算矛盾"
+        elif "入學年度" in p:
+            msg = "兩份適用不同入學年度的學生，不一定算衝突"
+        elif "result 應該是 Consistent" in p:
+            msg = "理由說兩份沒有衝突，結果卻不是一致"
+        elif "authoritative" in p or "authority_basis" in p or "Outdated" in p or "新舊" in p:
+            msg = "「以哪份為準」的判斷方式有問題"
+        else:
+            msg = "AI 的回答格式有問題"
+        if msg not in out:
+            out.append(msg)
+    return "；".join(out)
+
+
 def finalize(f: dict, pair: dict, cmp: dict, problems: list) -> dict:
     """把 AI 的回答整理成《後端回傳格式》格式一的一筆 finding"""
     # AI 寫的日期、層級提醒常常寫錯（例如有學期卻說沒日期），一律拿掉，改由程式依比較結果加
@@ -553,7 +595,7 @@ def finalize(f: dict, pair: dict, cmp: dict, problems: list) -> dict:
         if f.get("result") == "Contradiction" and not cmp["higher"] and not any("人工確認" in w for w in warnings):
             warnings.append("兩份層級相同，無法判斷以哪份為準，需人工確認")
     if problems:                                                      # 重判後還有問題：交給人工
-        warnings.append("系統自動檢查未通過，需人工確認：" + "；".join(problems))
+        warnings.append("系統自動檢查未通過，需人工確認：" + human_problems(problems))
     self_check = f.get("self_check") or {}
     return {
         "topic": f.get("topic", ""), "result": f.get("result", "Insufficient"),
@@ -1036,6 +1078,15 @@ if __name__ == "__main__":
            and f["checks"]["injection_detected"] and not any("自動檢查未通過" in w for w in f["warnings"]))
 
     # 8. 整組最終判斷
+    s8 = {"a": {"doc_id": "S8", "text": "申請流程:(一)由系學會體育部統一彙整參賽名單。(二)名單送系辦公室確認後,由選手自行至學生資訊入口網線上申請公假。"},
+          "b": {"doc_id": "R2", "text": "由學生填寫公假單,經所屬系主任(所長、學位學程主任)核准;但請假日數逾5日者,應送學務長核定。"}}
+    expect("12/12 S8 第四點：「送系辦確認」不是核准人，理由說核准單位不同 → 抓到",
+           _approver_unwritten(s8, "文件A規定由系辦公室確認後線上申請，文件B規定需經系主任核准，兩者核准單位與流程要求不同。") == [("S8", "送系辦公室確認")])
+    expect("給使用者看的警告是中文人話、同原因不重複",
+           human_problems(["引用「經所屬系主任核准」在原文找不到，要一字不改地複製", "Contradiction 兩份文件都至少要引一句原文"])
+           == "AI 引用的句子跟原文對不上（例如少了括號裡的字），證據不足")
+    expect("模糊寫法的警告會講出是哪個詞", "「必要時」" in human_problems(["你引用的「必要時得延長」用了「必要時」這種沒有明確標準的寫法（見第 2 步）。"])
+           and "result" not in human_problems(["你引用的「必要時得延長」用了「必要時」這種沒有明確標準的寫法（見第 2 步）。"]))
     v = final_verdict([{"topic": "x", "result": "Consistent", "authoritative": None, "authority_basis": None, "reason": "", "warnings": []},
                        {"topic": "公假", "result": "Contradiction", "authoritative": "R2", "authority_basis": "效力層級", "reason": "門檻不同", "warnings": ["w"]}])
     expect("整組判斷取優先順序最前面的 Contradiction", v["result"] == "Contradiction" and v["authoritative"] == "R2" and v["warnings"] == ["w"])

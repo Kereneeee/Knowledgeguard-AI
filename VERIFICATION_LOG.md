@@ -88,7 +88,7 @@ The System 2 outputs below come from `python try_verify.py` (2026-12-05, `gemini
 
 ## 4. Guardrails Added During System 2 Testing
 
-Repeated real-LLM runs showed that the same pair can be judged differently from run to run. Each new failure pattern became a code-level check (plus a self-test in `verification_agent.py`, 59/59 passing) instead of only a longer prompt:
+Repeated real-LLM runs showed that the same pair can be judged differently from run to run. Each new failure pattern became a code-level check (plus a self-test in `verification_agent.py`, 62/62 passing) instead of only a longer prompt:
 
 | Observed failure | Added check |
 |---|---|
