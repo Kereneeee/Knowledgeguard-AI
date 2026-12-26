@@ -54,6 +54,13 @@ LANG_EN = """
   另外在同一筆加 "translation" 欄位，放那句原文的英文翻譯。翻譯只能照原文意思，不能多加原文沒有的內容。
 """
 
+# 英文問題先翻成中文再搜尋：search_passages 用中文關鍵字和 TF-IDF 找段落，英文問題直接搜會什麼都找不到
+TRANSLATE = """把學生用英文問的學校規定問題翻成一句繁體中文，用台灣大學規定裡常見的說法
+（例如 personal leave→事假、sick leave→病假、official leave→公假、graduation requirement→畢業門檻、
+credits→學分、drop a course→停修、Dean of Student Affairs→學務長）。只輸出翻譯後的那一句，不要加任何說明。
+
+問題：{question}"""
+
 RETRY = """
 【上一次的回答有問題，請修正後重新輸出完整 JSON】
 {problems}
@@ -81,12 +88,24 @@ def _fmt(p, i, old=False):
     return "\n".join(lines)
 
 
-def build_prompt(question, found, profile=None, problems=None, lang="zh"):
+def translate_prompt(question):
+    return TRANSLATE.format(question=question)
+
+
+def clean_translation(raw):
+    """AI 翻好的中文問題：去掉引號、多餘的換行；沒有中文就當翻譯失敗，回傳空字串"""
+    t = str(raw or "").strip().splitlines()[0].strip().strip('「」"\'') if str(raw or "").strip() else ""
+    return t if any("\u4e00" <= ch <= "\u9fff" for ch in t) else ""
+
+
+def build_prompt(question, found, profile=None, problems=None, lang="zh", question_zh=None):
     res = "\n\n".join(_fmt(p, i + 1) for i, p in enumerate(found.get("results") or [])) or "（沒有）"
     old = "\n\n".join(_fmt(p, i + 1, old=True) for i, p in enumerate(found.get("outdated") or [])) or "（沒有）"
     prof = ""
     if profile and any(profile.values()):
         prof = f"學生身分：系所 {profile.get('department') or '未提供'}、入學學年度 {profile.get('entry_year') or '未提供'}\n"
+    if question_zh and question_zh != question:             # 英文問題：附上搜尋用的中文翻譯，AI 比較好對照段落
+        question = f"{question}\n（中文翻譯：{question_zh}）"
     extra = RETRY.format(problems="\n".join(f"- {x}" for x in problems)) if problems else ""
     en = lang == "en"
     hint = '\n  （英文介面：sources 每筆再加 "translation": "English translation"）' if en else ""

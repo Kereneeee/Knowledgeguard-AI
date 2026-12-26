@@ -163,6 +163,18 @@ def test_summary_punctuation():
 
 
 # ---- 英文介面（12/18 評審建議：外籍生、交換生也要能用）----
+def fake_llm_en(*answers):
+    """英文介面多一次呼叫：先把英文問題翻成中文（翻譯的 prompt 不算進 answers 的順序）"""
+    base = fake_llm(*answers)
+    def call(prompt):
+        if "翻成一句繁體中文" in prompt:
+            call.translations.append(prompt)
+            return "請事假需要附證明嗎？"
+        return base(prompt)
+    call.prompts, call.translations = base.prompts, []
+    return call
+
+
 def run_en(f, llm=None, profile=None):
     tc = FakeTC(f)
     return asyncio.run(system2._respond(tc, "Do I need proof for personal leave?", profile or {}, llm, "en")), tc
@@ -181,8 +193,10 @@ def test_en_answer_keeps_original_quote_with_translation():
                         "translation": "For personal leave, students shall attach supporting documents"}],
            "next_steps": [{"step": "Prepare proof", "who": "You", "basis": {"doc_id": "R2", "location": "第二條"}, "confirmed": True}],
            "conflicts": []}
-    llm = fake_llm(ans)
+    llm = fake_llm_en(ans)
     out, tc = run_en(found([R2], [R3]), llm=llm)
+    assert tc.calls[0][1]["question"] == "請事假需要附證明嗎？"             # 用翻好的中文去搜尋
+    assert len(llm.translations) == 1 and "中文翻譯：請事假需要附證明嗎？" in llm.prompts[0]
     assert out["status"] == "ok" and out["coverage"] == "有規定"
     assert out["sources"][0]["text"] == "事假，學生應檢附相關證明文件"          # 原文沒被翻譯掉，evidence_check 照樣過
     assert out["sources"][0]["translation"].startswith("For personal leave")
@@ -194,19 +208,19 @@ def test_en_answer_keeps_original_quote_with_translation():
 def test_en_translated_quote_is_rejected():
     bad = {"coverage": "有規定", "answer": "Yes.", "next_steps": [], "conflicts": [],
            "sources": [{"doc_id": "R2", "location": "第二條", "text": "Students shall attach supporting documents"}]}
-    llm = fake_llm(bad, bad)
+    llm = fake_llm_en(bad, bad)
     out, _ = run_en(found([R2]), llm=llm)
     assert out["sources"] == [] and len(llm.prompts) == 2              # 把原文翻成英文當引用 → 不算原文
     assert "could not confirm the source" in out["answer"]
 
 
 def test_en_program_messages():
-    out, _ = run_en(found(), llm=fake_llm({}))
+    out, _ = run_en(found(), llm=fake_llm_en({}))
     assert out["coverage"] == "沒有規定" and "None of the documents" in out["answer"]
     assert out["next_steps"][0]["confirmed"] is False
     pc = {"depends_on_profile": True, "needs": ["entry_year"], "matched": [], "profile_used": None,
           "available": [{"doc_id": "R25", "department": "資訊管理學系", "entry_years": ["111"]}]}
-    out, _ = run_en(found(pc=pc), profile={"department": "資訊管理學系"})
+    out, _ = run_en(found(pc=pc), llm=fake_llm_en({}), profile={"department": "資訊管理學系"})
     assert out["status"] == "need_info" and "entry year" in out["ask"]["text"]
     assert out["ask"]["fields"][0]["label"] == "entry year"
 
@@ -214,3 +228,15 @@ def test_en_program_messages():
 def test_zh_unchanged_default():
     w = qa_llm.outdated_warnings(found(outdated=[R3]))
     assert w[0]["note"].startswith("這是舊版規定") and w[0]["old"] is True
+
+
+def test_en_question_in_chinese_is_not_translated():
+    llm = fake_llm_en({"coverage": "沒有規定", "answer": "Not covered.", "sources": [], "next_steps": [], "conflicts": []})
+    tc = FakeTC(found([R2]))
+    asyncio.run(system2._respond(tc, "請事假需要附證明嗎？", {}, llm, "en"))
+    assert llm.translations == [] and tc.calls[0][1]["question"] == "請事假需要附證明嗎？"
+
+
+def test_clean_translation():
+    assert qa_llm.clean_translation("「請事假需要附證明嗎？」\n") == "請事假需要附證明嗎？"
+    assert qa_llm.clean_translation("Sorry, I can't") == "" and qa_llm.clean_translation(None) == ""

@@ -98,9 +98,25 @@ async def _answer(question, profile, call_llm=None, lang="zh"):
             return await _respond(tc, question, profile, call_llm, lang)
 
 
+def _llm(call_llm):
+    if call_llm is not None:
+        return call_llm
+    if not os.environ.get("GEMINI_API_KEY"):
+        raise RuntimeError('後端找不到 API key，請在啟動網頁的終端機先執行：$env:GEMINI_API_KEY="你的key"')
+    from kg_core import call_llm
+    return call_llm
+
+
 async def _respond(tc, question, profile, call_llm=None, lang="zh"):
     en = lang == "en"
-    found = await tc.call("Retrieval Agent", "search_passages", question=question, profile=profile)
+    query, notes = question, []
+    if en and not any("\u4e00" <= ch <= "\u9fff" for ch in question):   # 英文問題：先翻成中文才搜得到段落
+        call_llm = _llm(call_llm)
+        zh = qa_llm.clean_translation(await asyncio.to_thread(call_llm, qa_llm.translate_prompt(question)))
+        if zh:
+            query = zh
+            notes.append(f"英文問題先翻成中文再搜尋：{zh}")
+    found = await tc.call("Retrieval Agent", "search_passages", question=query, profile=profile)
     pc = found["profile_check"]
     out = {"question": question, "status": "ok", "error": None}
     if pc["needs"]:                                           # 補充 1：答案依系所／年度不同，但學生還沒給
@@ -128,13 +144,10 @@ async def _respond(tc, question, profile, call_llm=None, lang="zh"):
         return {**out, "coverage": "沒有規定", "answer": EN["nothing"] if en else "目前系統裡的文件沒有提到這件事，系統無法告訴你規定是什麼。",
                 "sources": [], "next_steps": [{**EN["no_rule_step"], "basis": None, "confirmed": False} if en else NO_RULE],
                 "outdated_warnings": []}
-    if call_llm is None:
-        if not os.environ.get("GEMINI_API_KEY"):
-            raise RuntimeError('後端找不到 API key，請在啟動網頁的終端機先執行：$env:GEMINI_API_KEY="你的key"')
-        from kg_core import call_llm
+    call_llm = _llm(call_llm)
     ans, problems = None, None
     for _ in range(2):                                        # 引用不在原文、格式壞掉 → 把問題告訴 AI 重寫一次
-        raw = await asyncio.to_thread(call_llm, qa_llm.build_prompt(question, found, profile, problems, lang))
+        raw = await asyncio.to_thread(call_llm, qa_llm.build_prompt(question, found, profile, problems, lang, query))
         a = qa_llm.parse_answer(raw)
         if a is None:
             problems = ["回覆不是正確的 JSON，或 answer 是空的"]
@@ -160,7 +173,7 @@ async def _respond(tc, question, profile, call_llm=None, lang="zh"):
             seen.add((c["doc_id"], c["location"]))
     return {**out, "coverage": ans["coverage"], "answer": ans["answer"], "sources": ans["sources"],
             "next_steps": ans["next_steps"], "outdated_warnings": warnings,
-            "trace": tc.trace + [{"agent": "Retrieval Agent", "notes": found.get("notes", [])}]}
+            "trace": tc.trace + [{"agent": "Retrieval Agent", "notes": notes + found.get("notes", [])}]}
 
 
 async def _check(tc, a, found):
