@@ -45,6 +45,13 @@ LABEL = {
 }
 # 學生問答的情況類型 → CSS 樣式名稱
 COVERAGE = {"有規定": "green", "規定矛盾": "red", "規定模糊": "amber", "沒有規定": "violet"}
+# 學生問答的英文介面（12/18 評審建議：外籍生、交換生也要能用）。後端回的 coverage 一律是中文，顯示時再換
+COVERAGE_EN = {"有規定": "Rule found", "規定矛盾": "Rules conflict", "規定模糊": "Rule unclear", "沒有規定": "No rule found"}
+LANGS = {"中文": "zh", "English": "en"}
+UI_EN = {"who": 'Answered using the rules for <b>{dept}, entry year {year}</b><span> (not you? change it under "我的身分" on the left)</span>',
+         "steps": "Next steps", "based": "Based on {doc} {loc}", "general": "General advice, please confirm with the office",
+         "ask": "Ask: ", "go": "Open", "sources": "Rules quoted", "old": "Old version, for reference only",
+         "mock": "English answers need the live AI. Demo mode only has the Chinese answers prepared in advance."}
 LEVEL_ORDER = ["校規", "處室", "系所", "系學會"]  # 效力層級，由高到低
 RULE_NAME = {"subject": "主題", "target": "對象", "situation": "情境", "value": "數值", "approver": "核准人"}  # Rule Extraction 欄位的中文名稱
 
@@ -148,6 +155,7 @@ header[data-testid="stHeader"], #MainMenu, footer, [data-testid="stToolbar"], [d
 .src{ border:1px solid var(--line); border-radius:12px; padding:14px 18px; margin-bottom:8px; background:var(--white); }
 .src-label{ font-size:14px; color:var(--faint); margin-bottom:4px; }
 .src-text{ font-size:15.5px; line-height:1.6; color:var(--ink); }
+.src-tr{ font-size:14.5px; line-height:1.55; color:var(--muted); margin-top:4px; padding-top:4px; border-top:1px dashed var(--line); }
 /* 表格 */
 .tbl{ width:100%; border-collapse:separate; border-spacing:0; border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--white); font-size:15.5px; margin:8px 0; }
 .tbl th{ text-align:left; background:var(--surface); color:var(--muted); font-weight:600; font-size:14px; padding:10px 14px; border-bottom:1px solid var(--line); }
@@ -358,10 +366,10 @@ def mock_cohort_answer(item: dict, profile: dict) -> dict:
                 {"step": "看不懂或找不到，直接問系辦", "who": f'{profile["department"]}辦公室' if profile["department"] != "其他系所" else "自己系上的系辦", "basis": None, "confirmed": False}]}
 
 
-def ask_question(question: str, profile: dict) -> dict | None:
+def ask_question(question: str, profile: dict, lang: str = "zh") -> dict | None:
     if QA_MODE == "backend":
         import system2
-        return system2.answer(question, profile=profile)
+        return system2.answer(question, profile=profile, lang=lang)
     item = next((q for q in load_mock_cohort() if q["question"] == question), None)
     if item:
         return mock_cohort_answer(item, profile)
@@ -644,7 +652,7 @@ def render_finding(f: dict, docs: dict, n: int):
 def find_answer(question: str):
     profile = st.session_state["profile"]
     if QA_MODE == "backend":
-        return ask_question(question, profile), None
+        return ask_question(question, profile, st.session_state.get("qa_lang", "zh")), None
     bank = [q["question"] for q in load_mock_cohort()] + [q["question"] for q in load_mock_qa()]
     if question in bank:
         return ask_question(question, profile), None
@@ -708,18 +716,25 @@ def adapt_numbers(question: str, matched: str, data: dict | None) -> dict | None
     return None
 
 
-def answer_html(data: dict, matched: str | None) -> str:
+def answer_html(data: dict, matched: str | None, lang: str = "zh") -> str:
+    en = lang == "en"
     parts = []
+    if en and QA_MODE != "backend":                               # 示範模式只有事先準備的中文答案
+        parts.append(note(UI_EN["mock"], "info", ICON_INFO))
     if matched:                                                   # 示範模式用了最接近的題目，要說清楚
         parts.append(note(f"示範模式沒有即時 AI，以下是題庫中最接近的題目「{esc(matched)}」的回答。", "info", ICON_INFO))
     elif data.get("adapted"):                                     # 示範模式照同一條規定、用學生的數字重算
         parts.append(note("示範模式沒有即時 AI，以下是依題庫裡同一條規定、套用你輸入的數字算出來的回答。", "info", ICON_INFO))
     used = data.get("profile_used")
     if used:                                                      # 這題是依學生的系所、入學年度回答的
-        parts.append(f'<div class="who-chip">依 <b>{esc(used["department"])}・{esc(used["entry_year"])} 學年度入學</b> 的規定回答'
-                     f'<span>（不是你的話，到左側「我的身分」修改）</span></div>')
+        if en:
+            parts.append(f'<div class="who-chip">{UI_EN["who"].format(dept=esc(used["department"]), year=esc(used["entry_year"]))}</div>')
+        else:
+            parts.append(f'<div class="who-chip">依 <b>{esc(used["department"])}・{esc(used["entry_year"])} 學年度入學</b> 的規定回答'
+                         f'<span>（不是你的話，到左側「我的身分」修改）</span></div>')
     tone = COVERAGE.get(data.get("coverage"), "gray")
-    parts.append(f'<div class="answer"><span class="pill {tone}">{esc(data.get("coverage"))}</span>'
+    shown = COVERAGE_EN.get(data.get("coverage"), data.get("coverage")) if en else data.get("coverage")
+    parts.append(f'<div class="answer"><span class="pill {tone}">{esc(shown)}</span>'
                  f'<p>{esc(data.get("answer"))}</p></div>')
     parts += [note(f"<b>{esc(w['doc_id'])} {esc(w.get('location') or '')}</b>：{esc(w['note'])}", "amber", ICON_ALERT)
               for w in data.get("outdated_warnings", [])]          # 舊版或不一致文件的提醒
@@ -729,21 +744,27 @@ def answer_html(data: dict, matched: str | None) -> str:
         for s in steps:
             b = s.get("basis")
             if s.get("confirmed") and b:
-                tag = f'<span class="tag ok">依據 {esc(b["doc_id"])} {esc(b.get("location") or "")}</span>'
+                based = UI_EN["based"].format(doc=esc(b["doc_id"]), loc=esc(b.get("location") or "")) if en \
+                    else f'依據 {esc(b["doc_id"])} {esc(b.get("location") or "")}'
+                tag = f'<span class="tag ok">{based}</span>'
             else:
-                tag = '<span class="tag check">一般做法，請向承辦單位確認</span>'  # 沒有文件依據，避免講得像確定的事實
+                tag = f'<span class="tag check">{UI_EN["general"] if en else "一般做法，請向承辦單位確認"}</span>'  # 沒有文件依據，避免講得像確定的事實
             link = s.get("link") or {}
             url = str(link.get("url") or "")
-            go = (f'<a class="step-link" href="{esc(url)}" target="_blank" rel="noopener">{esc(link.get("text") or "前往")} ↗</a>'
+            go = (f'<a class="step-link" href="{esc(url)}" target="_blank" rel="noopener">{esc(link.get("text") or (UI_EN["go"] if en else "前往"))} ↗</a>'
                   if url.startswith("https://") else "")      # 只接受 https 連結，避免奇怪的網址
-            items.append(f'<li><div>{esc(s["step"])}{tag}<div class="who">找：{esc(s.get("who") or "—")}{go}</div></div></li>')
-        parts.append(f'<div class="h3">下一步怎麼做</div><ol class="steps">{"".join(items)}</ol>')
+            items.append(f'<li><div>{esc(s["step"])}{tag}<div class="who">{UI_EN["ask"] if en else "找："}{esc(s.get("who") or "—")}{go}</div></div></li>')
+        parts.append(f'<div class="h3">{UI_EN["steps"] if en else "下一步怎麼做"}</div><ol class="steps">{"".join(items)}</ol>')
     if data.get("sources"):                                       # 回答引用的原文
-        old = {(w["doc_id"], w.get("location")) for w in data.get("outdated_warnings", []) if "舊版" in (w.get("note") or "")}
+        old = {(w["doc_id"], w.get("location")) for w in data.get("outdated_warnings", [])
+               if w.get("old") or "舊版" in (w.get("note") or "")}   # old 是後端標的；舊資料只能看提醒文字
+        old_tag = UI_EN["old"] if en else "舊版，僅供對照"
         srcs = "".join(f'<div class="src"><div class="src-label">{esc(s["doc_id"])}　{esc(s.get("location") or "")}'
-                       + ('<span class="tag check">舊版，僅供對照</span>' if (s["doc_id"], s.get("location")) in old else "")  # 引用的是過期條文時標清楚
-                       + f'</div><div class="src-text">{esc(s.get("text"))}</div></div>' for s in data["sources"])
-        parts.append(f'<div class="h3">引用的規定</div>{srcs}')
+                       + (f'<span class="tag check">{old_tag}</span>' if (s["doc_id"], s.get("location")) in old else "")  # 引用的是過期條文時標清楚
+                       + f'</div><div class="src-text">{esc(s.get("text"))}</div>'
+                       + (f'<div class="src-tr">{esc(s["translation"])}</div>' if en and s.get("translation") else "")  # 原文維持中文，下面附翻譯
+                       + '</div>' for s in data["sources"])
+        parts.append(f'<div class="h3">{UI_EN["sources"] if en else "引用的規定"}</div>{srcs}')
     return "".join(parts)
 
 
@@ -773,7 +794,7 @@ def handle_question(question: str, retry: bool = False, shown: bool = False):
         st.session_state["chat"].append({"role": "assistant", "html": note(
             f"後端出錯：{esc(data.get('error'))}。請稍後再試。", "red", ICON_ALERT)})
     else:
-        st.session_state["chat"].append({"role": "assistant", "html": answer_html(data, matched)})
+        st.session_state["chat"].append({"role": "assistant", "html": answer_html(data, matched, st.session_state.get("qa_lang", "zh"))})
 
 
 def ask_profile_form(where: str):
@@ -830,6 +851,8 @@ def tab_qa():
     show('<div class="bot-head qa-head"><div class="kg-logo"></div><div><div class="bot-name">規定小幫手</div>'
          '<div class="bot-sub">用聊天的方式問學校規定：回答規定、提醒網路上的舊版文件，並告訴你下一步該怎麼做</div></div></div>')
     st.session_state.setdefault("chat", [])
+    pick = st.segmented_control("回答語言 Answer language", list(LANGS), default="中文", key="qa_lang_pick")
+    st.session_state["qa_lang"] = LANGS.get(pick or "中文", "zh")   # 沒選（再點一次會取消）就當中文
     with st.container(key="qachat"):                              # 包起來，讓畫面可以自動捲到最新的問題
         for m in st.session_state["chat"]:                        # 顯示之前的對話
             with st.chat_message(m["role"], avatar=":material/person:" if m["role"] == "user" else ":material/plagiarism:"):

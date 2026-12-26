@@ -160,3 +160,57 @@ def test_no_rule_answer_has_no_source_note():
 def test_summary_punctuation():
     import format1
     assert format1.tidy("公假：R2 較新。；病假：一致。") == "公假：R2 較新；病假：一致。"
+
+
+# ---- 英文介面（12/18 評審建議：外籍生、交換生也要能用）----
+def run_en(f, llm=None, profile=None):
+    tc = FakeTC(f)
+    return asyncio.run(system2._respond(tc, "Do I need proof for personal leave?", profile or {}, llm, "en")), tc
+
+
+def test_en_prompt_asks_for_english_but_keeps_chinese_quotes():
+    p_en = qa_llm.build_prompt("Do I need proof?", found([R2]), lang="en")
+    p_zh = qa_llm.build_prompt("請事假需要附證明嗎？", found([R2]))
+    assert "英文介面" in p_en and "translation" in p_en and "一字不改" in p_en
+    assert "英文介面" not in p_zh and "translation" not in p_zh
+
+
+def test_en_answer_keeps_original_quote_with_translation():
+    ans = {"coverage": "有規定", "answer": "Yes. R2 Article 2 (第二條) says you must attach proof.",
+           "sources": [{"doc_id": "R2", "location": "第二條", "text": "事假，學生應檢附相關證明文件",
+                        "translation": "For personal leave, students shall attach supporting documents"}],
+           "next_steps": [{"step": "Prepare proof", "who": "You", "basis": {"doc_id": "R2", "location": "第二條"}, "confirmed": True}],
+           "conflicts": []}
+    llm = fake_llm(ans)
+    out, tc = run_en(found([R2], [R3]), llm=llm)
+    assert out["status"] == "ok" and out["coverage"] == "有規定"
+    assert out["sources"][0]["text"] == "事假，學生應檢附相關證明文件"          # 原文沒被翻譯掉，evidence_check 照樣過
+    assert out["sources"][0]["translation"].startswith("For personal leave")
+    assert [c[0] for c in tc.calls] == ["search_passages", "evidence_check"] and len(llm.prompts) == 1
+    w = out["outdated_warnings"][0]
+    assert w["old"] is True and "old version" in w["note"]
+
+
+def test_en_translated_quote_is_rejected():
+    bad = {"coverage": "有規定", "answer": "Yes.", "next_steps": [], "conflicts": [],
+           "sources": [{"doc_id": "R2", "location": "第二條", "text": "Students shall attach supporting documents"}]}
+    llm = fake_llm(bad, bad)
+    out, _ = run_en(found([R2]), llm=llm)
+    assert out["sources"] == [] and len(llm.prompts) == 2              # 把原文翻成英文當引用 → 不算原文
+    assert "could not confirm the source" in out["answer"]
+
+
+def test_en_program_messages():
+    out, _ = run_en(found(), llm=fake_llm({}))
+    assert out["coverage"] == "沒有規定" and "None of the documents" in out["answer"]
+    assert out["next_steps"][0]["confirmed"] is False
+    pc = {"depends_on_profile": True, "needs": ["entry_year"], "matched": [], "profile_used": None,
+          "available": [{"doc_id": "R25", "department": "資訊管理學系", "entry_years": ["111"]}]}
+    out, _ = run_en(found(pc=pc), profile={"department": "資訊管理學系"})
+    assert out["status"] == "need_info" and "entry year" in out["ask"]["text"]
+    assert out["ask"]["fields"][0]["label"] == "entry year"
+
+
+def test_zh_unchanged_default():
+    w = qa_llm.outdated_warnings(found(outdated=[R3]))
+    assert w[0]["note"].startswith("這是舊版規定") and w[0]["old"] is True

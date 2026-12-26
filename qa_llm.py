@@ -1,7 +1,9 @@
 """學生問答：寫答案的 prompt 和 AI 回覆的整理（system2.answer 用）。
 prompt 放在這個檔案，之後要調整寫法只改這裡，不用動 system2.py 的流程。
-  build_prompt(question, found, problems=None) -> str     found = search_passages 的回傳
-  parse_answer(raw) -> dict | None                         AI 回覆 → {coverage, answer, sources, next_steps, conflicts}"""
+  build_prompt(question, found, profile=None, problems=None, lang="zh") -> str   found = search_passages 的回傳
+  parse_answer(raw) -> dict | None                         AI 回覆 → {coverage, answer, sources, next_steps, conflicts}
+lang="en"：學生選英文介面（12/18 評審建議：外籍生、交換生也要能用）。回答改用英文，
+引用的原文維持中文、另外附英文翻譯，所以 evidence_check 照樣能逐字檢查。"""
 import json
 
 COVERAGES = ["有規定", "沒有規定", "規定矛盾", "規定模糊"]
@@ -38,10 +40,19 @@ QA_PROMPT = """你是 KnowledgeGuard 的學生問答助理。學生問了一個�
 只輸出 JSON，格式如下：
 {{"coverage": "有規定",
   "answer": "……",
-  "sources": [{{"doc_id": "R2", "location": "第二條", "text": "從原文複製的句子"}}],
+  "sources": [{{"doc_id": "R2", "location": "第二條", "text": "從原文複製的句子"}}],{translation_hint}
   "next_steps": [{{"step": "……", "who": "……", "basis": {{"doc_id": "R2", "location": "第二條"}}, "confirmed": true}}],
   "conflicts": [{{"doc_id": "S7", "location": "第三點", "note": "跟 R2 第二條寫得不一樣，請以 R2 為準"}}],
   "related_outdated": [{{"doc_id": "R1", "location": "第二條"}}]}}"""
+
+LANG_EN = """
+【語言：這位學生用英文介面（最優先，取代第 10 點的「繁體中文」）】
+- answer、next_steps 的 step 和 who、conflicts 的 note 都用英文寫，口吻一樣是對學生說話，先講結論。
+- 文件名稱、條號可以保留中文（例如「R2 第二條」寫成 R2 Article 2 (第二條)），方便學生拿去對照原文。
+- coverage 仍然只能填中文那四個值之一（程式要用，不會顯示給學生）。
+- sources[].text 一定要維持中文原文、一字不改地複製（程式會逐字檢查，翻譯過的句子會被判定為不是原文）。
+  另外在同一筆加 "translation" 欄位，放那句原文的英文翻譯。翻譯只能照原文意思，不能多加原文沒有的內容。
+"""
 
 RETRY = """
 【上一次的回答有問題，請修正後重新輸出完整 JSON】
@@ -70,14 +81,17 @@ def _fmt(p, i, old=False):
     return "\n".join(lines)
 
 
-def build_prompt(question, found, profile=None, problems=None):
+def build_prompt(question, found, profile=None, problems=None, lang="zh"):
     res = "\n\n".join(_fmt(p, i + 1) for i, p in enumerate(found.get("results") or [])) or "（沒有）"
     old = "\n\n".join(_fmt(p, i + 1, old=True) for i, p in enumerate(found.get("outdated") or [])) or "（沒有）"
     prof = ""
     if profile and any(profile.values()):
         prof = f"學生身分：系所 {profile.get('department') or '未提供'}、入學學年度 {profile.get('entry_year') or '未提供'}\n"
     extra = RETRY.format(problems="\n".join(f"- {x}" for x in problems)) if problems else ""
-    return QA_PROMPT.format(question=question, profile=prof, results=res, outdated=old, problems=extra)
+    en = lang == "en"
+    hint = '\n  （英文介面：sources 每筆再加 "translation": "English translation"）' if en else ""
+    prompt = QA_PROMPT.format(question=question, profile=prof, results=res, outdated=old, problems=extra, translation_hint=hint)
+    return prompt + LANG_EN if en else prompt
 
 
 def parse_answer(raw):
@@ -94,7 +108,9 @@ def parse_answer(raw):
         v = a.get(key)
         a[key] = [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
     a["sources"] = [{"doc_id": str(s.get("doc_id") or "").strip(), "location": str(s.get("location") or "").strip(),
-                     "text": str(s.get("text") or "").strip()} for s in a["sources"] if s.get("text")]
+                     "text": str(s.get("text") or "").strip(),
+                     **({"translation": str(s["translation"]).strip()} if s.get("translation") else {})}   # 英文介面才有
+                    for s in a["sources"] if s.get("text")]
     steps = []
     for s in a["next_steps"]:
         if not s.get("step"):
@@ -112,15 +128,20 @@ def parse_answer(raw):
     return a
 
 
-def outdated_warnings(found):
-    """search_passages 的 outdated → 格式二的 outdated_warnings（程式產生，不用 AI）。"""
+def outdated_warnings(found, lang="zh"):
+    """search_passages 的 outdated → 格式二的 outdated_warnings（程式產生，不用 AI）。
+    每筆都帶 old=True，前端靠這個標「舊版，僅供對照」，不用看提醒是哪一種語言。"""
     out = []
     for o in found.get("outdated") or []:
         v = o.get("version") or {}
         where = f"{v.get('latest_doc') or ''} {v.get('latest_location') or ''}".strip()
-        st = {"changed": "已修改", "deleted": "已刪除這條規定", "not_found": "找不到對應的條文"}.get(v.get("latest_status"), "已更新")
-        out.append({"doc_id": o["doc_id"], "location": o["location"],
-                    "note": f"這是舊版規定，最新版 {where} {st}，請以最新版為準"})
+        if lang == "en":
+            st = {"changed": "has been amended", "deleted": "has removed this rule", "not_found": "has no matching article"}.get(v.get("latest_status"), "has been updated")
+            note = f"This is an old version. The latest version {where} {st}. Please follow the latest version."
+        else:
+            st = {"changed": "已修改", "deleted": "已刪除這條規定", "not_found": "找不到對應的條文"}.get(v.get("latest_status"), "已更新")
+            note = f"這是舊版規定，最新版 {where} {st}，請以最新版為準"
+        out.append({"doc_id": o["doc_id"], "location": o["location"], "note": note, "old": True})
     return out
 
 
