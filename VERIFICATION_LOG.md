@@ -117,13 +117,60 @@ Still wrong: pair 15 only (known limitation, see Reflection).
 
 One more check that worked as intended: in the 27/30 run, pair 7 quoted R2 as 「由學生填寫公假單，經所屬系主任核准」, but the original reads 「…經所屬系主任(所長、學位學程主任)核准」. Evidence Check refused the shortened quote and marked that finding for human review instead of accepting a quote that is not word-for-word.
 
-## 5. Reflection
+## 5. Improvements After the Dec. 18 Demo Fair
+
+Reviewers asked for more languages and for users other than students. We also made the document check faster. "Before" is the demo-fair version (commit `e7c465c`), "after" is the final version. Both were run on the same document library on 2026-12-27.
+
+### 5.1 Faster document check: several passage pairs at the same time
+
+- **Before:** passage pairs were judged one by one, with at least 4 seconds between two Gemini calls.
+- **After:** up to 4 pairs of the same document check are judged at the same time (`parallel_verify.py`). The fixed 4-second wait is replaced by a limit of 12 calls in any 60 seconds, which is lower than the old maximum of 15.
+- **What did not change:** the prompts, the code checks and `evidence_check`.
+
+Pair 2 (S1 vs R2, 3 passage pairs), real Gemini calls, no cached answers, two runs each:
+
+| | Before | After | Speedup |
+|---|---|---|---|
+| Verification, run 1 / run 2 | 21.9 s / 21.1 s | 8.3 s / 2.4 s | |
+| Verification, average | 21.5 s | 5.3 s | 4.0x |
+| **Whole document check, average** | **22.9 s** | **6.8 s** | **3.4x** |
+| Gemini calls per run | 6 | 6 | same |
+| Verdicts | Contradiction, Contradiction, Consistent | Contradiction, Contradiction, Consistent | same |
+
+- Raw log: `docs/parallel_timing.txt`. To repeat it: `python benchmark_parallel.py 2`.
+- **Accuracy check:** we replayed all 30 pairs through the new code with the saved Gemini answers. The score is still 29 / 30, and pair 15 is still the only miss.
+- **Limits of this test:** it covers one document pair and two runs, and Gemini's response time varies (8.3 s vs 2.4 s). Rule extraction was done beforehand and is not in these times. It still runs batch by batch, so the first check of a new document gains less.
+- **Why extraction is not parallel:** when two versions share unchanged articles, the second document reuses the rules extracted from the first. Extracting both at once would lose that and could give different rules for the same text.
+
+### 5.2 Roles: student, teacher, staff
+
+Same question, different role (`search_passages` results):
+
+| Question | Role | Before | After |
+|---|---|---|---|
+| 學期成績登錯了，要怎麼更正？ (How do I correct a wrong grade?) | Teacher | Role ignored, same list as a student | Articles where the teacher has to act come first; R16 Art. 3 moves into the top 3 |
+| Same | Staff | Role ignored, same list as a student | Only R16 Art. 7, the one article where staff have to act |
+| 請事假要附證明嗎？ (Do I need proof for personal leave?) | Staff | 8 passages, starting with the student leave rules (R2 Art. 2) | No passages; the system says there is no rule for staff in the library |
+
+The last row matters most: the old version could have answered a staff member with a student rule.
+
+### 5.3 English interface
+
+| | Before | After |
+|---|---|---|
+| Question "Do I need proof for personal leave?" | Searched as typed: 0 passages found | Translated to Chinese first, then searched |
+| Answer | Chinese only | English |
+| Quotes | Chinese original | Chinese original with an English translation underneath, so `evidence_check` can still compare every quote word for word |
+
+---
+
+## 6. Reflection
 
 - **Most System 1 errors came before the LLM was even called:** it was never given the right passages. Moving parsing, pairing and version comparison into deterministic MCP tools fixed more errors than prompt changes did.
 - **LLM judgments are not stable from run to run.** We stopped relying on prompt wording alone. Every label is now checked by code, and a failed check triggers one re-judgment with the specific problem explained.
 - **Some decisions should never be the LLM's:** which document is newer, which has higher authority, and whether a quote exists. These are computed by tools, so the LLM cannot hallucinate them.
 - **Remaining limitations:**
-  - A full document check takes several minutes.
+  - The first check of a new document is still slow, because rule extraction runs batch by batch. Judging the passage pairs is now about 4 times faster in our test (section 5.1).
   - The free Gemini tier can return 503 (overloaded) errors. We tried `gemini-3.5-flash-lite` to avoid them: it passed the clean test set (11/11) but scored 20/30 on real PDF text, versus 24/30 for `gemini-3.1-flash-lite`. We kept 3.1 and made `run_pipeline.py` skip a pair that hits a 503 so it can be re-run. **A newer model is not automatically better: check it on real data before switching.**
   - Results still vary slightly between runs, so the UI flags low-confidence cases for human review.
   - **Renamed regulations (pair 15):** the new 學分抵認辦法 (R27) replaced the old 抵免科目規則 (R14) under a new name, and the new text never says the old one is repealed. The system only treats documents with the same title as old and new versions, so it cannot tell that R27 is the newer rule. We left this as a known limitation rather than adding a rule that only fits this pair.

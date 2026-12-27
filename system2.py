@@ -22,8 +22,7 @@ def analyze(docs):
             return _err("請上傳 2 份文件")
         if not os.environ.get("GEMINI_API_KEY"):
             return _err('後端找不到 API key，請在啟動網頁的終端機先執行：$env:GEMINI_API_KEY="你的key"')
-        from kg_core import call_llm
-        from verification_llm import LLMVerificationAgent
+        from parallel_verify import ParallelVerificationAgent   # 多組段落同時問 Gemini
         with tempfile.TemporaryDirectory() as tmp:
             paths = {}
             for side, (name, data) in zip("ab", docs):
@@ -33,7 +32,7 @@ def analyze(docs):
                 with open(paths[side], "wb") as f:
                     f.write(data)
             report, trace, packets = asyncio.run(run_pipeline.run_all(None, {"D": (None, None, None, paths)},
-                                                                      LLMVerificationAgent(call_llm)))
+                                                                      ParallelVerificationAgent()))
         pk = packets[0]
         out = run_pipeline.to_output(pk, report, trace)
         for d in out["documents"]:                          # 沒有日期和學期 → 不能比新舊，提醒人工確認
@@ -112,7 +111,7 @@ def _llm(call_llm):
         return call_llm
     if not os.environ.get("GEMINI_API_KEY"):
         raise RuntimeError('後端找不到 API key，請在啟動網頁的終端機先執行：$env:GEMINI_API_KEY="你的key"')
-    from kg_core import call_llm
+    from parallel_verify import call_llm                    # 跟文件檢查共用同一個每分鐘用量上限
     return call_llm
 
 

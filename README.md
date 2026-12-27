@@ -127,10 +127,12 @@ Reviewers at the demo fair asked four things. What we did about each:
 |---|---|
 | Why not just ask GPT? | Answered with data: one LLM prompt (System 1) got 19/30, our MCP multi-agent system (System 2) got 29/30 (see section 1) |
 | Support more languages | **English interface.** One switch at the top of the sidebar changes the menu, the Q&A page and the helper bot to English. English questions are translated to Chinese before searching. Answers are in English, but quotes stay in the original Chinese with a translation underneath, so `evidence_check` can still check every quote word for word |
-| Support teachers and staff, not only students | **Roles.** About me now has student / teacher / staff. `search_passages` only returns rules that apply to that role, and says so when there is no rule for it instead of using another role's rule. Also added grade correction (成績更正) as a Q&A subtopic |
+| Support teachers and staff, not only students | **Roles.** About me now has student / teacher / staff. For teachers, `search_passages` puts the articles where a teacher has to act first. For staff, it returns only the articles where staff have to act, and says so when there are none instead of using a student's or teacher's rule. Also added grade correction (成績更正) as a Q&A subtopic |
 | Update rules with a crawler, not by hand | Not done yet; it is in our future work |
 
-We are also working on a faster document check (calling Gemini for several passage pairs at the same time). This README will be updated when it is finished.
+We also made the document check faster (our own addition, not from the reviewers). Up to 4 passage pairs of the same check are now judged at the same time (`parallel_verify.py`), with a limit of 12 Gemini calls per minute. On S1 vs R2 the whole check went from 22.9 s to 6.8 s (average of two runs, rules already extracted) with the same verdicts, and replaying all 30 pairs with saved Gemini answers still gives 29/30. The raw log is `docs/parallel_timing.txt`.
+
+Before-and-after comparisons for all three updates are in `VERIFICATION_LOG.md`, section 5.
 
 ---
 
@@ -183,14 +185,16 @@ The code stays in the repository root instead of a `src/` folder. Moving it woul
 | `run_pipeline.py` | **MCP Client** | Same client, for batch evaluation |
 | `agents.py` | **Agents** | Retrieval, Extraction, Verification and Integration agents |
 | `verification_agent.py`, `verification_llm.py` | **Agents** | Verdict prompt and the code checks |
+| `parallel_verify.py` | **Agents** | Judges several passage pairs at the same time, with a per-minute call limit |
 | `qa_llm.py` | **Agents** | Student Q&A prompt, checks and English translation |
 | `app_system2.py` | **UI** | Streamlit UI: document check, student Q&A, helper bot, 中文 / English switch |
 | `grade.py` | Evaluation | Scoring against the answer key |
+| `benchmark_parallel.py` | Evaluation | Times the document check before and after the parallel update |
 | `docs/真實規定`, `docs/模擬文件` | Data | Document library: real FJU regulations (R) and mock notices (S) |
 | `docs/答案表與文件清單.xlsx` | Data | Answer key (30 pairs) and document list |
 | `docs/architecture.svg`, `.png` | Docs | Final architecture diagram (same as the poster, updates marked NEW) |
 | `kg_core.py`, `app.py` | Baseline | System 1, the midterm baseline |
-| `VERIFICATION_LOG.md` | Docs | System 1 failures and how System 2 fixes them |
+| `VERIFICATION_LOG.md` | Docs | System 1 failures, how System 2 fixes them, and before/after for the final updates |
 
 ---
 
@@ -234,6 +238,7 @@ What each of us built:
 - Connected the student Q&A pipeline: follow-up questions, "no applicable version", Gemini answer, `evidence_check` on quotes and old-version notes, plus a note when no quote can be confirmed.
 - Saved results to the database from both batch runs and web uploads.
 - Ran the full 30-pair evaluations and compared the two Gemini models.
+- After the demo fair: the faster document check (`parallel_verify.py`), its timing script and tests, and the before-and-after section in `VERIFICATION_LOG.md`.
 - Midterm slides.
 
 **胡廷安**

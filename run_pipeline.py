@@ -162,11 +162,10 @@ def main(argv):
         return
     if not os.environ.get("GEMINI_API_KEY"):
         sys.exit('找不到 API key，請先在終端機執行：$env:GEMINI_API_KEY="你的key"')
-    from kg_core import call_llm
-    from verification_llm import LLMVerificationAgent
+    from parallel_verify import ParallelVerificationAgent
     from format1 import write_case
     gold = gold_pairs()
-    report, trace, packets = asyncio.run(run_all([f"Q{n}" for n in nums] or None, gold, LLMVerificationAgent(call_llm)))
+    report, trace, packets = asyncio.run(run_all([f"Q{n}" for n in nums] or None, gold, ParallelVerificationAgent()))
     ok = tot = 0
     outputs = []
     for pk in packets:

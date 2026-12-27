@@ -1,0 +1,9 @@
+2026-12-27 16:36  model=gemini-3.1-flash-lite  max_parallel=4
+pair 2: S1 vs R2
+  before verification  21.9s  whole check  23.3s  calls=6 retries=0  ['Contradiction', 'Contradiction', 'Consistent']
+  after  verification   8.3s  whole check   9.7s  calls=6 retries=0  ['Contradiction', 'Contradiction', 'Consistent']
+  after  verification   2.4s  whole check   3.8s  calls=6 retries=0  ['Contradiction', 'Contradiction', 'Consistent']
+  before verification  21.1s  whole check  22.5s  calls=6 retries=0  ['Contradiction', 'Contradiction', 'Consistent']
+  average verification: 21.5s -> 5.3s  (4.0x)
+  average whole check: 22.9s -> 6.8s  (3.4x)
+
