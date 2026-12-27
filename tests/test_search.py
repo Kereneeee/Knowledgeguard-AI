@@ -466,3 +466,69 @@ def test_library_sync_unchanged_is_fast(tmp_path, monkeypatch):
     conn = store.connect(str(tmp_path / "t.sqlite"))                    # 模擬新的 server 程式
     again = library.sync(conn)
     assert again["parsed"] == [] and again["unchanged"] == n and again["seconds"] < 0.5
+
+
+# ---------------- 提問者身分（role：student／teacher／staff） ----------------
+from kg_tools.search import actors   # noqa: E402
+
+GRADE_FIX = "學生成績登錄錯了要怎麼更正？"
+
+
+def test_actors_subject_and_verb():
+    assert actors("任課教師應於校定行事曆規定之學業成績繳交截止日前上傳成績。") == {"teacher"}
+    assert actors("如屬教師之失誤而有遺漏或錯誤者，經授課教師以書面提出成績更正申請") == {"teacher"}
+    assert actors("公假應於10日前檢附證明，向授課教師提出申請。") == set()          # 教師是受詞，學生才是做事的人
+    assert actors("填妥後送授課教師簽核。") == set()
+    assert actors("並應由負責該生成績登錄之職員及註冊組組長到會說明及登錄。") == {"staff"}
+    assert actors("聘請校內專任教職員一人擔任指導老師") == set()
+
+
+def test_grade_fix_subtopic_only_for_grade_corrections():
+    assert "成績更正" in query_topics(GRADE_FIX)
+    assert "成績更正" in query_topics("成績送出後發現打錯了要怎麼改？")
+    assert "成績更正" not in query_topics("學期成績怎麼算？")
+    assert "成績更正" not in query_topics("資料填錯了要怎麼更正？")                # 要先是在問成績
+
+
+def test_student_role_is_same_as_no_role(docs):
+    for q in (GRADE_FIX, "請事假要附證明嗎？", "畢業總共要修滿幾學分？"):
+        for prof in (None, {"department": "資訊管理學系", "entry_year": "113"}):
+            assert search(q, docs, profile={**(prof or {}), "role": "student"}) == search(q, docs, profile=prof)
+    r = search(GRADE_FIX, docs)
+    assert "role" not in r["profile_check"] and all("role_match" not in x for x in r["results"])
+
+
+def test_teacher_gets_teacher_procedure_first(docs):
+    r = search(GRADE_FIX, docs, profile={"role": "teacher"})
+    locs = [(x["doc_id"], x["location"]) for x in r["results"]]
+    assert ("R16", "第三條") in locs                                            # 教師更正學生學期成績申請表
+    assert r["results"][0]["role_match"] is True and r["profile_check"]["role"] == "teacher"
+    first_other = next((i for i, x in enumerate(r["results"]) if not x["role_match"]), len(r["results"]))
+    assert all(x["role_match"] for x in r["results"][:first_other])             # 教師要做的事都排在前面
+    assert any("提問者是教師" in n for n in r["notes"])
+
+
+def test_teacher_does_not_promote_unrelated_teacher_clauses(docs):
+    r = search("請事假要附證明嗎？", docs, profile={"role": "teacher"})
+    assert r["results"][0]["doc_id"] in ("R2", "S4", "S7")                     # 「經任課教師同意」的停修條文不能排到第一
+
+
+def test_teacher_cohort_question_asks_which_students(docs):
+    r = search("畢業總共要修滿幾學分？", docs, profile={"role": "teacher"})
+    assert r["profile_check"]["needs"] == ["department", "entry_year"]
+    r = search("畢業總共要修滿幾學分？", docs, profile={"role": "teacher", "department": "資訊管理學系", "entry_year": "113"})
+    assert r["profile_check"]["needs"] == [] and r["profile_check"]["matched"] == ["R26"]
+
+
+def test_staff_only_staff_clauses_or_nothing(docs):
+    r = search(GRADE_FIX, docs, profile={"role": "staff"})
+    assert [(x["doc_id"], x["location"]) for x in r["results"]] == [("R16", "第七條")]
+    for q in ("請事假要附證明嗎？", "畢業總共要修滿幾學分？"):
+        r = search(q, docs, profile={"role": "staff"})
+        assert r["results"] == [] and r["outdated"] == [] and r["profile_check"]["needs"] == []
+        assert any("沒有適用職員的規定" in n for n in r["notes"])
+
+
+def test_unknown_role_rejected(docs):
+    with pytest.raises(ValueError):
+        search(GRADE_FIX, docs, profile={"role": "parent"})

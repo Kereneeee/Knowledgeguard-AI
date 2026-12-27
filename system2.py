@@ -57,6 +57,9 @@ def _why(e):
 
 
 LABEL = {"department": "系所", "entry_year": "入學學年度"}
+# 教師、職員（profile 的 role）：修業規則題問的是「要查哪一系、哪一年入學的學生」，不是自己的
+LABEL_LOOKUP = {"department": "學生的系所", "entry_year": "學生的入學學年度"}
+NO_STAFF_RULE = {"step": "請洽相關單位（例如人事室或業務承辦單位）確認", "who": "相關單位", "basis": None, "confirmed": False}
 YEARS = [str(y) for y in range(108, 115)]                    # 照前端的 108～114；選了文件庫沒有的年度會走到「沒有規定」
 NO_RULE = {"step": "向承辦單位詢問是否有相關規定或能否專案申請", "who": "承辦單位", "basis": None, "confirmed": False}
 # 英文介面（lang="en"）時，程式自己寫的訊息也要換成英文；AI 寫的部分由 qa_llm 的 prompt 處理
@@ -66,7 +69,11 @@ EN = {"label": {"department": "department", "entry_year": "entry year"},
       "no_cohort_step": {"step": "Download the study rules for your entry year from your department website, or ask the department office", "who": "Department office"},
       "nothing": "None of the documents in the system mention this, so the system cannot tell you what the rule is.",
       "no_rule_step": {"step": "Ask the office in charge whether there is a rule, or whether you can apply as a special case", "who": "Office in charge"},
-      "unsure": " (The system could not confirm the source text. Please check the original document yourself.)"}
+      "unsure": " (The system could not confirm the source text. Please check the original document yourself.)",
+      "label_lookup": {"department": "student's department", "entry_year": "student's entry year"},
+      "ask_lookup": "The study rules for this question differ by department and entry year. Which department and entry year of students do you want to look up?",
+      "no_staff": "The document library has no rules that apply to staff, so the system cannot answer. It will not use the rules for students or teachers instead.",
+      "no_staff_step": {"step": "Please contact the office concerned (for example, the Personnel Office or the office in charge)", "who": "Office concerned"}}
 
 
 def _qa_err(question, msg):
@@ -75,7 +82,9 @@ def _qa_err(question, msg):
 
 
 def answer(question, profile=None, lang="zh"):
-    """學生問答（格式二）。profile = {"department": ..., "entry_year": ...}（可為 None 或缺欄位）。
+    """學生問答（格式二）。profile = {"role": ..., "department": ..., "entry_year": ...}（可為 None 或缺欄位）。
+    role = "student"（預設）、"teacher"、"staff"：同一題依身分找各自適用的規定（search_passages 判斷段落是誰要做的事）；
+    教師、職員的 department、entry_year 是修業規則題「要查的學生」的，不是自己的。
     lang = "zh"（預設）或 "en"：英文介面，回答用英文、引用原文維持中文並附翻譯。
     流程：search_passages 找段落 → profile_check 決定要不要反問 → Gemini 寫答案（qa_llm 的 prompt）
     → evidence_check 檢查 sources 的引用 → outdated 用程式轉成 outdated_warnings。"""
@@ -118,13 +127,18 @@ async def _respond(tc, question, profile, call_llm=None, lang="zh"):
             notes.append(f"英文問題先翻成中文再搜尋：{zh}")
     found = await tc.call("Retrieval Agent", "search_passages", question=query, profile=profile)
     pc = found["profile_check"]
+    role = pc.get("role", "student")                          # 學生身分時 search_passages 不回 role
     out = {"question": question, "status": "ok", "error": None}
     if pc["needs"]:                                           # 補充 1：答案依系所／年度不同，但學生還沒給
         depts = sorted({a["department"] for a in pc["available"] if a.get("department")}) + ["其他系所"]
         options = {"department": depts, "entry_year": YEARS}
-        label = EN["label"] if en else LABEL
-        names = " and ".join(label[k] for k in pc["needs"]) if en else "和".join(f"「{LABEL[k]}」" for k in pc["needs"])
-        text = EN["ask"].format(names=names) if en else f"這題的規定依系所和入學學年度有不同版本，答案可能不一樣。請先告訴我你的{names}。"
+        if role != "student":                                 # 教師：問要查哪一系、哪一年入學學生的修業規則
+            label = EN["label_lookup"] if en else LABEL_LOOKUP
+            text = EN["ask_lookup"] if en else "這題的修業規則依系所和入學學年度有不同版本。請問要查哪一系、哪一學年度入學學生的修業規則？"
+        else:
+            label = EN["label"] if en else LABEL
+            names = " and ".join(label[k] for k in pc["needs"]) if en else "和".join(f"「{LABEL[k]}」" for k in pc["needs"])
+            text = EN["ask"].format(names=names) if en else f"這題的規定依系所和入學學年度有不同版本，答案可能不一樣。請先告訴我你的{names}。"
         return {**out, "status": "need_info",
                 "ask": {"text": text,
                         "fields": [{"key": k, "label": label[k], "options": options[k]} for k in pc["needs"]]}}
@@ -140,6 +154,10 @@ async def _respond(tc, question, profile, call_llm=None, lang="zh"):
                 step = {"step": "到系網下載該學年度入學的修業規則，或向系辦詢問", "who": "系辦", "basis": None, "confirmed": False}
             return {**out, "coverage": "沒有規定", "answer": text, "sources": [], "outdated_warnings": [], "next_steps": [step]}
     warnings = qa_llm.outdated_warnings(found, lang)
+    if role == "staff" and not found["results"]:              # 職員：沒有職員要做事的段落 → 不猜，不拿學生、教師的規定回答
+        return {**out, "coverage": "沒有規定", "answer": EN["no_staff"] if en else "文件庫目前沒有適用職員的規定，系統無法回答，也不會拿學生或教師的規定代替。",
+                "sources": [], "next_steps": [{**EN["no_staff_step"], "basis": None, "confirmed": False} if en else dict(NO_STAFF_RULE)],
+                "outdated_warnings": []}
     if not found["results"] and not found["outdated"]:        # 文件庫找不到相關段落，不用問 AI
         return {**out, "coverage": "沒有規定", "answer": EN["nothing"] if en else "目前系統裡的文件沒有提到這件事，系統無法告訴你規定是什麼。",
                 "sources": [], "next_steps": [{**EN["no_rule_step"], "basis": None, "confirmed": False} if en else NO_RULE],

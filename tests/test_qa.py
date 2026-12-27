@@ -240,3 +240,50 @@ def test_en_question_in_chinese_is_not_translated():
 def test_clean_translation():
     assert qa_llm.clean_translation("「請事假需要附證明嗎？」\n") == "請事假需要附證明嗎？"
     assert qa_llm.clean_translation("Sorry, I can't") == "" and qa_llm.clean_translation(None) == ""
+
+
+# ---------------- 提問者身分（role） ----------------
+def test_student_prompt_unchanged_by_role():
+    f = found([R2])
+    assert qa_llm.build_prompt("請事假需要附證明嗎？", f, {"role": "student"}) == qa_llm.build_prompt("請事假需要附證明嗎？", f)
+    prof = {"department": "資訊管理學系", "entry_year": "113"}
+    assert qa_llm.build_prompt("q", f, {**prof, "role": "student"}, lang="en") == qa_llm.build_prompt("q", f, prof, lang="en")
+
+
+def test_teacher_prompt_marks_teacher_clauses():
+    t = {**R2, "role_match": True}
+    p = qa_llm.build_prompt("成績錯了怎麼更正？", found([t, {**S7, "role_match": False}]), {"role": "teacher"})
+    assert "提問者是教師" in p and "提問者身分：教師" in p and p.count("✓ 這段是教師要做的事（主詞是教師）") == 1
+    p_en = qa_llm.build_prompt("How do I correct a grade?", found([t]), {"role": "teacher"}, lang="en")
+    assert p_en.index("英文介面") < p_en.index("提問者是教師")                  # 身分規則放最後，英文介面也適用
+
+
+def test_teacher_cohort_ask_is_about_students():
+    pc = {"depends_on_profile": True, "needs": ["department", "entry_year"], "matched": [], "profile_used": None,
+          "available": [{"doc_id": "R26", "department": "資訊管理學系"}], "role": "teacher"}
+    out, _ = run(found(pc=pc), profile={"role": "teacher"})
+    assert out["status"] == "need_info" and "要查哪一系、哪一學年度入學學生" in out["ask"]["text"]
+    assert [x["label"] for x in out["ask"]["fields"]] == ["學生的系所", "學生的入學學年度"]
+    out, _ = run_en(found(pc=pc), llm=fake_llm_en({}), profile={"role": "teacher"})
+    assert "Which department and entry year of students" in out["ask"]["text"]
+
+
+def test_staff_with_no_staff_rule_is_no_rule_without_llm():
+    llm = fake_llm({})
+    out, _ = run(found(outdated=[R3], pc={**PC0, "role": "staff"}), llm=llm, profile={"role": "staff"})
+    assert out["coverage"] == "沒有規定" and "沒有適用職員的規定" in out["answer"] and llm.prompts == []
+    assert out["next_steps"][0]["confirmed"] is False and out["next_steps"][0]["basis"] is None and out["sources"] == []
+    out, _ = run_en(found(pc={**PC0, "role": "staff"}), llm=fake_llm_en({}), profile={"role": "staff"})
+    assert "no rules that apply to staff" in out["answer"]
+
+
+def test_role_rules_who_is_who_to_go_to():
+    f = found([{**R2, "role_match": True}])
+    p_t = qa_llm.build_prompt("成績錯了怎麼更正？", f, {"role": "teacher"})
+    p_s = qa_llm.build_prompt("成績錯了怎麼更正？", f, {"role": "staff"})
+    p_stu = qa_llm.build_prompt("成績錯了怎麼更正？", f)
+    for p in (p_t, p_s):
+        assert "who 是「這一步要去找的人或單位」" in p and "寫「教務處」" in p
+    assert "「系主任、院長」" in p_t and "寫「授課教師本人」" in p_t and "不要把 who 寫成「授課教師」" in p_t
+    assert "寫「承辦人本人」" in p_s
+    assert "這一步要去找的人或單位" not in p_stu and "授課教師本人" not in p_stu   # 學生身分的 prompt 不變

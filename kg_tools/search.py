@@ -29,6 +29,15 @@ KnowledgeGuard AI — Search Passages（MCP 工具 6，耘卉）
   to 是 null ＝「N 學年度入學生起適用」）有值才算有限定。
   這類文件（格式二補充）：profile 不齊 → 不回，profile_check.needs 列出要問的欄位（Agent 回 need_info）；
   系所或入學年度不符 → 不回（不能拿別的版本回答）；符合 → 回，profile_check.profile_used 給 Agent 填 profile_used。
+
+提問者身分（profile 的 role：student／teacher／staff）：
+  沒給、或 student：跟加身分之前完全一樣（學生身分的結果不變）。
+  每一段先看「誰要做這件事」（actors）：主詞是教師／任課教師／授課教師、職員／行政人員／承辦人，
+  後面接動作（應、得、須、提出、核准、登錄…）。「向／請／洽／聘／送 授課教師」的教師是受詞，不算。不看文件代號。
+  teacher：教師要做事的段落排在前面，其他段落不刪、排後面；不用自己的系所、入學年度
+          （修業規則題照樣反問，問的是「要查哪一系、哪一年入學學生的」，由 Agent 改反問的文字）。
+  staff：只回職員要做事的段落；一段都沒有 → results 是空的（沒寫就不猜，不拿學生或教師的規定回答）。
+  不是學生時 profile_check 多一個 role，results 每段多一個 role_match（這段是不是這個身分要做的事）。
 """
 import math
 import re
@@ -101,6 +110,34 @@ QUERY_HINTS = {
     "獎懲": [r"記過", r"警告", r"獎懲", r"懲處", r"被罰"],
 }
 
+# 只在學生問答搜尋用的細項（不放進 topics.py：passage_retrieval 的配對、rule_extraction 的 prompt 都不變）。
+# 「成績」底下的「成績更正」：問題問成績錯了怎麼改，段落（或整份規定的標題）寫成績的更正、錯誤、疑義
+SEARCH_SUBTOPICS = {
+    "成績更正": {"parent": "成績",
+                 "passage": [r"成績.{0,12}(更正|更改|錯誤|遺漏|誤計|疑義)", r"(更正|更改).{0,12}成績"],
+                 "question": [r"更正|更改|改正|修正|錯誤|錯了|打錯|登錯|算錯|輸入錯|遺漏|漏登|疑義|有問題|不對"]},
+}
+
+# 提問者身分（profile 的 role）。段落裡「誰要做這件事」：身分的名詞後面接動作
+ROLES = ("student", "teacher", "staff")
+ROLE_NAME = {"teacher": "教師", "staff": "職員"}
+ACTOR_NOUN = {"teacher": r"(?:任課|授課|開課|指導)?(?:教師|老師|教授)",
+              "staff": r"(?:教?職員|行政人員|承辦人員?|工作人員)"}
+ACTOR_VERB = re.compile(r"(?:(?:及|、)[^，,。;；]{1,10}?)?(?:應|得|須|需|必須|於|以|將|未|逾期|如|若|可|填|提出|送|上傳|登錄|"
+                        r"更正|核准|同意|簽核|審核|評定|不予|到會|列席|辦理|負責)")
+NOT_ACTOR = re.compile(r"(?:向|請|洽|聘|送|聯絡|詢問)(?:該科|該|本系|原|各)?$")   # 「向授課教師提出申請」：教師是受詞
+
+
+def actors(text: str) -> set:
+    """段落裡要做事的身分：{"teacher", "staff"} 的子集合（不看文件代號，只看主詞和動作）"""
+    t, found = norm(text), set()
+    for role, noun in ACTOR_NOUN.items():
+        for m in re.finditer(noun, t):
+            if not NOT_ACTOR.search(t[:m.start()]) and ACTOR_VERB.match(t, m.end()):
+                found.add(role)
+                break
+    return found
+
 
 SENTENCE = re.compile(r"[。;；]|\n|(?=[一二三四五六七八九十]+、)|(?=[(（][一二三四五六七八九十]+[)）])")
 
@@ -166,6 +203,13 @@ class Tfidf:
         return sum(x * b.get(k, 0.0) for k, x in a.items())
 
 
+def _search_subtopics(parsed: dict, p: dict, ts: list) -> list:
+    """SEARCH_SUBTOPICS：段落自己寫到，或整份規定的標題就是在講這件事（「更正學生學期成績辦法」）"""
+    text, title = norm(p["text"]), norm(parsed["document"].get("title") or "")
+    return [sub for sub, s in SEARCH_SUBTOPICS.items()
+            if sub not in ts and any(re.search(x, text) or re.search(x, title) for x in s["passage"])]
+
+
 def query_topics(question: str) -> list:
     """問題的主題：規定原文的關鍵詞＋問題的口語說法；附則、聯絡資訊不算"""
     t = re.sub(r"\s+", "", norm(question))
@@ -173,6 +217,9 @@ def query_topics(question: str) -> list:
     for topic, pats in QUERY_HINTS.items():
         if topic not in topics and any(re.search(p, t) for p in pats):
             topics.append(topic)
+    for sub, s in SEARCH_SUBTOPICS.items():
+        if s["parent"] in topics and any(re.search(p, t) for p in s["question"]):
+            topics.append(sub)
     return topics
 
 
@@ -372,6 +419,11 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
         raise ValueError("top_k 要在 1～30 之間，per_doc 至少要 1")
     per_doc = min(per_doc, top_k)
     profile = {k: v for k, v in (profile or {}).items() if v}
+    role = profile.pop("role", None) or "student"
+    if role not in ROLES:
+        raise ValueError(f"role 只能是 {'、'.join(ROLES)}，收到的是 {role!r}")
+    if role != "student":                       # 教師、職員不用自己的系所、入學年度（修業規則題要問的是學生的）
+        profile = {k: v for k, v in profile.items() if k in ("department", "entry_year")}
     ai_topics = ai_topics or {}
     docs = sorted(docs, key=lambda d: d["document"]["doc_id"])        # 結果不受文件順序影響
     q_topics = query_topics(question)
@@ -391,7 +443,9 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
             ts = passage_topics(p, ai.get(p["location"]), inherited, linked.get(p["location"]))
             if ts and all(t in NON_PAIRING for t in ts):
                 continue                                            # 只有附則、聯絡資訊的段落
-            rows.append((parsed, p, [t for t in ts if t not in NON_PAIRING]))
+            ts = [t for t in ts if t not in NON_PAIRING]
+            ts += _search_subtopics(parsed, p, ts)
+            rows.append((parsed, p, ts))
     notes.append(f"從 {len(docs)} 份文件、{len(rows)} 段裡找" +
                  (f"；問題標到主題「{'、'.join(q_topics)}」" if q_topics else "；問題沒有標到主題，只看文字相似度"))
     if not rows:
@@ -444,6 +498,14 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
         else:
             below[(parsed["document"]["doc_id"], p["location"])] = item   # 類別問題可能要補回來（見下面）
 
+    # ---- 提問者身分 ----
+    # 職員：只留職員要做事的段落（沒有就是空的，不拿學生或教師的規定回答）
+    acts = {} if role == "student" else {(parsed["document"]["doc_id"], p["location"]): role in actors(p["text"])
+                                          for parsed, p, _ in rows}
+    if role == "staff":
+        scored = [x for x in scored if acts[(x[3]["document"]["doc_id"], x[4]["location"])]]
+        below = {}
+
     # ---- 新舊版 ----
     groups = version_groups([_meta(d) for d in docs])
     by_id = {d["document"]["doc_id"]: d for d in docs}
@@ -471,8 +533,9 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
     # 修業規則這類依入學年度不同的文件（cohort）：profile 不齊不回、不符合的不回，整理在 profile_check
     results, outdated, same_as_latest, needs = [], [], 0, set()
     cohort_docs, matched, unmatched_cohort = {}, [], []
-    category = category_check(question, q_topics, rows)
-    cohort_used = bool(category["counted"]) if category else cohort_relevant(scored, version)
+    category = None if role == "staff" else category_check(question, q_topics, rows)   # 修業規則不是給職員的
+    cohort_used = False if role == "staff" else \
+        bool(category["counted"]) if category else cohort_relevant(scored, version)
     # 類別問題、學生的系所和入學年度都給了：適用這位學生的修業規則寫到這個類別的段落一定要列（回答才有依據），
     # 分數低於門檻也一樣（例如「英文畢業門檻是多少？」沒有主題，只看文字分）。不適用的版本照舊不列
     # 只在這份文件一段都沒過門檻時補，而且只補分數最高的一段（「畢業」很多條都有，全補會把不相關的條文帶進來）
@@ -521,6 +584,8 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
                 "score": score, "match": {"topics": hit, "text_score": sim},
                 "version": v, "audience": aud, "context": None, "_parsed": parsed,
                 "_head": norm(p["text"])[:GRADUATE_HEAD]}
+        if role != "student":
+            item["role_match"] = acts[(d["doc_id"], p["location"])]
         (outdated if v["is_latest"] is False else results).append(item)
     # 類別問題：文件庫有修業規則寫到這個類別 → 要反問；寫到的那條分數不夠、沒進 scored 也一樣
     if category and category["counted"]:
@@ -536,9 +601,13 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
     # 排序（依序）：1. 適用對象不同的排最後；2. 研究所段落（問題沒提到研究所時）排後面；
     # 3. 類別問題、profile 齊全時，適用這位學生的修業規則（matched）排在其他文件前面；4. 分數
     first = set(matched) if category and category["counted"] and profile.get("entry_year") else set()
+    # 教師：3 之後再加一條，教師要做事的段落（role_match）排在其他段落前面。
+    # 只限有命中問題主題的段落（問題沒有主題時不限）：主題不相關、只是剛好有「經任課教師同意」的條文不往前排
+    lead = lambda r: r["role_match"] and bool(r["match"]["topics"] or not q_topics)
     order = lambda r: (r["audience"]["matches_profile"] is False,
                        is_grad(r["_head"]),
                        r["doc_id"] not in first,
+                       *((not lead(r),) if role == "teacher" else ()),
                        -r.get("_rank_score", r["score"]), "_rank_score" in r, r["doc_id"], r["location"])
     results.sort(key=order)
     for r in results:
@@ -591,6 +660,8 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
         "profile_used": ({"department": profile.get("department"), "entry_year": profile.get("entry_year")}
                          if depends and not want else None),
     }
+    if role != "student":
+        profile_check["role"] = role
 
     shown = {(r["doc_id"], r["location"]) for r in out}
     for g, best in moved:
@@ -623,6 +694,13 @@ def search(question: str, docs: list, ai_topics: dict = None, profile: dict = No
     elif depends and not matched:
         notes.append(f"文件庫沒有適用 {profile.get('department') or ''}・{profile.get('entry_year')} 學年度入學的版本"
                      f"（只有 {'、'.join(c['doc_id'] for c in profile_check['available'])}），不能拿別的版本回答")
+    if role == "teacher":
+        mine = [f"{r['doc_id']} {r['location']}" for r in out if lead(r)]
+        notes.append(f"提問者是教師：{'、'.join(mine)} 是教師要做的事，排在前面" if mine else
+                     "提問者是教師：找到的段落都不是教師要做的事（照分數排，Agent 回答時要說明）")
+    elif role == "staff":
+        notes.append("提問者是職員：只列職員要做事的段落" if out else
+                     "文件庫目前沒有適用職員的規定（找不到職員要做事的段落），不拿學生或教師的規定回答")
     if unmatched_cohort:
         notes.append(f"{'、'.join(unmatched_cohort)} 適用其他系所或入學年度，沒有列出（不能拿別的版本回答）")
     return {"question": question, "query_topics": q_topics, "results": out, "outdated": old, "versions": versions,

@@ -11,8 +11,10 @@ KnowledgeGuard AI — System 2 前端（第一版，先用假資料）
     "backend"  → 呼叫後端 system2.py 的兩個函式（後端做好之後再切換）：
         system2.analyze(docs: list[tuple[檔名, bytes]]) -> dict   回傳格式一（文件檢查）
         system2.answer(question: str, profile: dict) -> dict      回傳格式二（學生問答）
-            profile = {"department": "企業管理學系" 或 None, "entry_year": "113" 或 None}
+            profile = {"role": "student"／"teacher"／"staff", "department": "企業管理學系" 或 None, "entry_year": "113" 或 None}
             答案會因系所、入學年度不同時（例如修業規則），profile 不齊就回傳 status="need_info" 反問學生
+            role 是「我的身分」選的學生／教師／職員：同一題依身分回答各自適用的規定。
+            教師、職員不設定系所和入學年度；問到修業規則時，反問的是「要查哪一系、哪一年入學的學生」，只用在這一題
             （示範資料先以資管系為主：111、113 學年度入學兩個版本）
 畫面用自己寫的 HTML／CSS 排版（不是 Streamlit 預設樣式），配色集中在下面的 CSS 變數。
 System 1 的舊網頁 app.py 不動，期末比較時還要用。
@@ -60,6 +62,29 @@ DEPT_EN = {"資訊管理學系": "Information Management", "其他系所": "Othe
 
 def dept_label(d) -> str:
     return T(d, DEPT_EN.get(d, d)) if d else d
+
+
+ROLES = {"student": ("學生", "Student"), "teacher": ("教師", "Teacher"), "staff": ("職員", "Staff")}   # 「我的身分」的身分選項
+
+
+def role_label(r) -> str:
+    return T(*ROLES[r]) if r in ROLES else r
+
+
+def my_role() -> str:
+    return st.session_state["profile"].get("role") or "student"
+
+
+def qa_profile() -> dict:
+    """送給後端的 profile。學生：左側設定的系所、入學年度；教師、職員：不送自己的系所和年度，
+    只有剛回答「要查哪一系、哪一年入學的學生」時，帶那一次選的（用一次就清掉）"""
+    role = my_role()
+    if role == "student":
+        return {**st.session_state["profile"], "role": "student"}
+    lookup = st.session_state.pop("lookup", None) or {}
+    return {"role": role, "department": lookup.get("department"), "entry_year": lookup.get("entry_year")}
+
+
 UI_EN = {"who": 'Answered using the rules for <b>{dept}, entry year {year}</b><span> (not you? change it under "About me" on the left)</span>',
          "steps": "Next steps", "based": "Based on {doc} {loc}", "general": "General advice, please confirm with the office",
          "ask": "Ask: ", "go": "Open", "sources": "Rules quoted", "old": "Old version, for reference only",
@@ -664,7 +689,7 @@ def render_finding(f: dict, docs: dict, n: int):
 
 # ---------- 4. 分頁二：學生問答（聊天介面） ----------
 def find_answer(question: str):
-    profile = st.session_state["profile"]
+    profile = qa_profile()
     if QA_MODE == "backend":
         return ask_question(question, profile, st.session_state.get("qa_lang", "zh")), None
     bank = [q["question"] for q in load_mock_cohort()] + [q["question"] for q in load_mock_qa()]
@@ -740,7 +765,14 @@ def answer_html(data: dict, matched: str | None, lang: str = "zh") -> str:
     elif data.get("adapted"):                                     # 示範模式照同一條規定、用學生的數字重算
         parts.append(note("示範模式沒有即時 AI，以下是依題庫裡同一條規定、套用你輸入的數字算出來的回答。", "info", ICON_INFO))
     used = data.get("profile_used")
-    if used:                                                      # 這題是依學生的系所、入學年度回答的
+    role = my_role()
+    if role != "student":                                         # 教師、職員：標出是用哪個身分回答的
+        lookup = (f'，查的是 <b>{esc(used["department"])}・{esc(used["entry_year"])} 學年度入學學生</b> 的修業規則' if used and not en else
+                  f', looking up the rules for <b>{esc(used["department"])} students, entry year {esc(used["entry_year"])}</b>' if used else "")
+        parts.append(f'<div class="who-chip">' + (f'Answered for a <b>{esc(role_label(role))}</b>{lookup}'
+                     if en else f'以 <b>{esc(role_label(role))}</b> 身分回答{lookup}') +
+                     T('<span>（要換身分，到左側「我的身分」修改）</span>', '<span> (change it under "About me" on the left)</span>') + '</div>')
+    elif used:                                                    # 這題是依學生的系所、入學年度回答的
         if en:
             parts.append(f'<div class="who-chip">{UI_EN["who"].format(dept=esc(used["department"]), year=esc(used["entry_year"]))}</div>')
         else:
@@ -822,27 +854,38 @@ def ask_profile_form(where: str):
         picked = {}
         for field in pending["ask"]["fields"]:                  # 每個要問的欄位一排選項
             default = st.session_state["profile"].get(field["key"])
+            if my_role() != "student":                          # 教師、職員：選的是要查的學生，不是自己的身分
+                default = (st.session_state.get("lookup") or {}).get(field["key"])
             picked[field["key"]] = st.pills(field["label"], field["options"], key=f"ask_{where}_{field['key']}",
                                             default=default if default in field["options"] else None,
                                             format_func=dept_label if field["key"] == "department" else str)
         ready = all(picked.values())
-        if st.button(T("用這個身分回答", "Answer for me"), key=f"ask_{where}_go", type="primary", disabled=not ready, icon=":material/check:"):
-            st.session_state["profile"].update(picked)          # 記住，之後同一類問題就不用再問
-            st.session_state["sync_profile"] = True             # 下次畫面更新時，讓左側選單也顯示這個身分
+        student = my_role() == "student"
+        if st.button(T("用這個身分回答", "Answer for me") if student else T("查這些學生的規定", "Look up these students"),
+                     key=f"ask_{where}_go", type="primary", disabled=not ready, icon=":material/check:"):
+            if student:
+                st.session_state["profile"].update(picked)      # 記住，之後同一類問題就不用再問
+                st.session_state["sync_profile"] = True         # 下次畫面更新時，讓左側選單也顯示這個身分
+            else:
+                st.session_state["lookup"] = picked             # 教師、職員：只用在這一題，不存成自己的身分
             handle_question(pending["question"], retry=True)
             st.rerun()
 
 
 def save_profile():
-    # 左側選單改了系所或年度：存成目前的身分
-    st.session_state["profile"] = {"department": st.session_state.get("prof_dept"),
+    # 左側選單改了身分、系所或年度：存成目前的身分（教師、職員的系所和年度選單不顯示，留著之前的值，切回學生時還在）
+    st.session_state["profile"] = {"role": st.session_state.get("prof_role") or "student",
+                                   "department": st.session_state.get("prof_dept"),
                                    "entry_year": st.session_state.get("prof_year")}
 
 
 def profile_box():
     """左側「我的身分」：設定一次，之後問修業規則類的問題就不用再被問"""
     prof = st.session_state["profile"]
-    if prof["department"] and prof["entry_year"]:
+    role = prof.get("role") or "student"
+    if role != "student":
+        label = role_label(role)
+    elif prof["department"] and prof["entry_year"]:
         label = T(f'{prof["department"].replace("學系", "系")}・{prof["entry_year"]} 入學',   # 例：企業管理系・113 入學
                   f'{dept_label(prof["department"])} · entered {prof["entry_year"]}')
     else:
@@ -853,8 +896,14 @@ def profile_box():
         depts = ["資訊管理學系", "其他系所"]                    # 這堂課是資管系的課，先以資管系為主
         years = ["108", "109", "110", "111", "112", "113", "114"]
         if st.session_state.pop("sync_profile", True):          # 第一次、或在聊天裡選了身分：把選單同步成目前的身分
+            st.session_state["prof_role"] = role
             st.session_state["prof_dept"] = prof["department"] if prof["department"] in depts else None
             st.session_state["prof_year"] = prof["entry_year"] if prof["entry_year"] in years else None
+        st.segmented_control(T("我是", "I am a"), list(ROLES), key="prof_role", on_change=save_profile, format_func=role_label)
+        if (st.session_state.get("prof_role") or "student") != "student":   # 教師、職員：不用設定自己的系所和年度
+            show(T('<div class="bot-hint">教師、職員不用設定系所和入學年度。問到修業規則（每系、每年度不同）時，會問你要查哪一系、哪一年入學的學生。</div>',
+                   '<div class="bot-hint">Teachers and staff don\'t need a department or entry year. For study rules that differ by department and year, you will be asked which students to look up.</div>'))
+            return
         st.selectbox(T("系所", "Department"), depts, placeholder=T("選擇系所", "Choose a department"), key="prof_dept",
                      on_change=save_profile, format_func=dept_label)
         st.selectbox(T("入學學年度", "Entry year (ROC calendar)"), years, placeholder=T("選擇學年度", "Choose a year"),
@@ -1025,7 +1074,7 @@ PERSONAL = re.compile(r"大[一二三四]|\d+\s*(學分|天|日)")      # 題目
 def my_grade():
     """依「我的身分」的入學學年度算出現在幾年級（例如 113 學年度入學，115 學年度就是大三）；算不出來回傳 None"""
     year = st.session_state["profile"].get("entry_year")
-    if not year:
+    if not year or my_role() != "student":                         # 教師、職員沒有年級
         return None
     today = datetime.date.today()
     now = today.year - 1911 - (0 if today.month >= 8 else 1)     # 學年度從 8 月開始：2026 年 12 月是 115 學年度
@@ -1170,7 +1219,7 @@ if (!window.parent.__kgBotFix) {
 </script>""", height=1)
 st.session_state.setdefault("chat", [])
 st.session_state.setdefault("pending", None)                     # 機器人正在等學生回答的反問
-st.session_state.setdefault("profile", {"department": None, "entry_year": None})  # 學生的系所、入學年度
+st.session_state.setdefault("profile", {"role": "student", "department": None, "entry_year": None})  # 身分（學生／教師／職員）、學生的系所、入學年度
 with st.sidebar:                                                 # 語言放最上面：學生問答、小幫手、選單會跟著切換
     pick = st.segmented_control("語言 Language", list(LANGS), default="中文", key="lang_pick")
 st.session_state["qa_lang"] = LANGS.get(pick or "中文", "zh")    # 沒選（再點一次會取消）就當中文
