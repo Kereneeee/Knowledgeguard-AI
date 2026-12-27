@@ -204,7 +204,7 @@ The code stays in the repository root instead of a `src/` folder. Moving it woul
 |---|---|---|
 | 廖珮君 | 413402356 | Web UI, verification rules and checks, English UI, README |
 | 歐耘卉 | 413402150 | MCP server and tools (incl. Q&A search), System 1, teacher/staff roles |
-| 彭詩媗 | 413402045 | Agent workflow, evaluation |
+| 彭詩媗 | 413402045 | Agent workflow, evaluation, faster document check |
 | 胡廷安 | 411422340 | Test documents, poster, slides |
 
 What each of us built:
