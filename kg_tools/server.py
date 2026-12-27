@@ -206,7 +206,9 @@ def search_passages(question: str, profile: dict[str, str | None] | None = None,
                     per_doc: int = PER_DOC) -> dict:
     """學生問答：從文件庫（docs/真實規定、docs/模擬文件 的參考文件，不含網頁上傳的 D 號）找跟問題相關的段落。不用 AI。
 
-    question：學生的問題。profile：{"department": 系所, "entry_year": 入學學年度}，可以是 null 或缺欄位。
+    question：學生的問題。profile：{"role": 身分, "department": 系所, "entry_year": 入學學年度}，可以是 null 或缺欄位。
+    role：student（預設，跟沒給一樣）／teacher（教師要做的事排前面）／staff（只回職員要做的事，沒有就是空的）；
+          教師、職員的系所和入學年度是修業規則題「要查的學生」的。
     top_k：最多回幾段。per_doc：同一份文件最多回幾段。
     回傳 {"question", "query_topics", "results": [{doc_id, location, text, title, issuer, level, date, term,
           injection_detected, score, match, version, audience, context}], "outdated": [舊版段落，格式同 results],

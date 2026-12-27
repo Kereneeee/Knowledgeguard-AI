@@ -3,7 +3,9 @@ prompt 放在這個檔案，之後要調整寫法只改這裡，不用動 system
   build_prompt(question, found, profile=None, problems=None, lang="zh") -> str   found = search_passages 的回傳
   parse_answer(raw) -> dict | None                         AI 回覆 → {coverage, answer, sources, next_steps, conflicts}
 lang="en"：學生選英文介面（12/18 評審建議：外籍生、交換生也要能用）。回答改用英文，
-引用的原文維持中文、另外附英文翻譯，所以 evidence_check 照樣能逐字檢查。"""
+引用的原文維持中文、另外附英文翻譯，所以 evidence_check 照樣能逐字檢查。
+profile 的 role 是 teacher／staff 時，prompt 最後加上 ROLE_RULES（對老師／職員說話、用標了 ✓ 的段落回答）；
+學生身分（沒給 role 或 student）的 prompt 跟加身分之前一字不差，既有的 AI 快取照樣有效。"""
 import json
 
 COVERAGES = ["有規定", "沒有規定", "規定矛盾", "規定模糊"]
@@ -54,6 +56,25 @@ LANG_EN = """
   另外在同一筆加 "translation" 欄位，放那句原文的英文翻譯。翻譯只能照原文意思，不能多加原文沒有的內容。
 """
 
+# 提問者不是學生（profile 的 role）：放在 prompt 最後，取代前面「對學生說話」「這位學生」的說法（英文介面也一樣適用）
+ROLE_RULES = {"teacher": """
+【提問者是教師，不是學生（最優先，取代前面「學生」「對學生說話」的說法）】
+- answer 對老師說話：先講老師要怎麼做（可以／不可以／要／不用），再講依據哪份文件哪一條。
+- 標了「✓ 這段是教師要做的事」的段落是寫給老師的規定，優先用這些段落回答；只寫學生要做什麼的段落，最多一句帶過（例如「學生那邊是……」）。
+- 段落沒有寫老師要怎麼做時，answer 要明確說文件裡沒有寫老師的程序，不能把學生的規定當成老師的規定，coverage 填「沒有規定」。
+- next_steps 寫老師接下來要做的事。who 是「這一步要去找的人或單位」（網頁顯示成「找：OO」），不是做這一步的人：
+  送系主任、院長核章就寫「系主任、院長」，送教務處就寫「教務處」；這一步是老師自己做、不用找別人時，寫「授課教師本人」。
+  不要把 who 寫成「授課教師」（老師看到會變成去找自己），也不要寫「學生本人」。
+- 有「要查的學生」時（修業規則題），那是老師要幫忙查的學生的系所、入學年度；標了「✗ 不適用這位學生」的段落一樣不能當答案。
+""", "staff": """
+【提問者是學校職員，不是學生（最優先，取代前面「學生」「對學生說話」的說法）】
+- answer 對職員說話，只能用標了「✓ 這段是職員要做的事」的段落回答；沒有標的段落是寫給學生或教師的，不能當成職員的規定。
+- 標了 ✓ 的段落也沒有回答到這個問題時，coverage 填「沒有規定」，answer 說文件庫沒有適用職員的規定，請洽相關單位。
+- next_steps 的 who 是「這一步要去找的人或單位」（網頁顯示成「找：OO」），不是做這一步的人：例如送教務處就寫「教務處」；
+  這一步是職員自己做、不用找別人時，寫「承辦人本人」。不要寫「學生本人」。
+"""}
+ROLE_MARK = {"teacher": "✓ 這段是教師要做的事（主詞是教師）", "staff": "✓ 這段是職員要做的事（主詞是職員）"}
+
 # 英文問題先翻成中文再搜尋：search_passages 用中文關鍵字和 TF-IDF 找段落，英文問題直接搜會什麼都找不到
 TRANSLATE = """把學生用英文問的學校規定問題翻成一句繁體中文，用台灣大學規定裡常見的說法
 （例如 personal leave→事假、sick leave→病假、official leave→公假、graduation requirement→畢業門檻、
@@ -69,7 +90,7 @@ RETRY = """
 STATUS = {"changed": "已修改", "deleted": "已刪除", "not_found": "找不到對應的條文"}
 
 
-def _fmt(p, i, old=False):
+def _fmt(p, i, old=False, role=None):
     head = f"[{i}] {p['doc_id']} {p['location']}｜{p.get('title') or ''}｜發文單位：{p.get('issuer') or '—'}｜效力層級：{p.get('level') or '—'}｜日期：{p.get('date') or '—'}"
     lines = [head]
     if p.get("injection_detected"):
@@ -77,6 +98,8 @@ def _fmt(p, i, old=False):
     aud = p.get("audience") or {}
     if aud.get("matches_profile") is False:
         lines.append(f"✗ 不適用這位學生：{aud.get('note') or ''}")
+    if role in ROLE_MARK and p.get("role_match"):
+        lines.append(ROLE_MARK[role])
     if old:
         v = p.get("version") or {}
         where = f"{v.get('latest_doc') or ''} {v.get('latest_location') or ''}".strip()
@@ -99,10 +122,19 @@ def clean_translation(raw):
 
 
 def build_prompt(question, found, profile=None, problems=None, lang="zh", question_zh=None):
-    res = "\n\n".join(_fmt(p, i + 1) for i, p in enumerate(found.get("results") or [])) or "（沒有）"
-    old = "\n\n".join(_fmt(p, i + 1, old=True) for i, p in enumerate(found.get("outdated") or [])) or "（沒有）"
+    profile = dict(profile or {})
+    role = profile.pop("role", None) or "student"
+    if role not in ROLE_RULES:
+        role = "student"
+    mark = role if role != "student" else None
+    res = "\n\n".join(_fmt(p, i + 1, role=mark) for i, p in enumerate(found.get("results") or [])) or "（沒有）"
+    old = "\n\n".join(_fmt(p, i + 1, old=True, role=mark) for i, p in enumerate(found.get("outdated") or [])) or "（沒有）"
     prof = ""
-    if profile and any(profile.values()):
+    if role != "student":
+        prof = f"提問者身分：{'教師' if role == 'teacher' else '職員'}（不是學生）\n"
+        if any(profile.values()):
+            prof += f"要查的學生：系所 {profile.get('department') or '未提供'}、入學學年度 {profile.get('entry_year') or '未提供'}\n"
+    elif any(profile.values()):
         prof = f"學生身分：系所 {profile.get('department') or '未提供'}、入學學年度 {profile.get('entry_year') or '未提供'}\n"
     if question_zh and question_zh != question:             # 英文問題：附上搜尋用的中文翻譯，AI 比較好對照段落
         question = f"{question}\n（中文翻譯：{question_zh}）"
@@ -110,7 +142,8 @@ def build_prompt(question, found, profile=None, problems=None, lang="zh", questi
     en = lang == "en"
     hint = '\n  （英文介面：sources 每筆再加 "translation": "English translation"）' if en else ""
     prompt = QA_PROMPT.format(question=question, profile=prof, results=res, outdated=old, problems=extra, translation_hint=hint)
-    return prompt + LANG_EN if en else prompt
+    prompt = prompt + LANG_EN if en else prompt
+    return prompt + ROLE_RULES[role] if role != "student" else prompt
 
 
 def parse_answer(raw):
