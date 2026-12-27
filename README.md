@@ -76,11 +76,13 @@ Upload 2 documents
 
 Student Q&A (學生問答):
 ```
-Question (asks for department / entry year when needed)
-  → search_passages   current passages, old versions, profile check
+Question (asks for role / department / entry year when needed)
+  → English question? translated to Chinese first (LLM), because search uses Chinese keywords
+  → search_passages   current passages for the asker's role (student / teacher / staff), old versions, profile check
   → LLM answer        qa_llm.py: cite passages, give next steps and who to ask
   → evidence_check    quotes must exist in the cited passages, otherwise regenerate
   → old-version notes only for old versions related to the question, marked "for reference only"
+  → in English mode: answer in English; quotes stay in the original Chinese, with an English translation underneath
 ```
 
 ### 2.2 MCP server tools (`kg_tools/server.py`)
@@ -92,10 +94,12 @@ Question (asks for department / entry year when needed)
 | `passage_retrieval` | Picks the passages to compare: by topic, or article by article for two versions of one rule. Exception clauses come along. |
 | `version_date_compare` | Works out which version is newer (from the revision history) and which has higher authority (school > office > department > student association) |
 | `evidence_check` | Checks that every quote exists word for word in the cited passage |
-| `search_passages` | Q&A search over the document library, no LLM |
+| `search_passages` | Q&A search over the document library, no LLM. Only returns rules that apply to the asker's role (student, teacher or staff) |
 | `save_result`, `get_result`, `list_results` | Store and read back check results in SQLite, with history |
 
 Parameters and return formats are in `INTERFACE.md`.
+
+**MCP components.** Our MCP server provides **Tools only** (the 9 tools above). We do not use MCP **Resources** or **Prompts**. Documents are read through the `document_parser` and `search_passages` tools. Prompts are kept in the code where they are used (`kg_tools/rule_extraction.py`, `verification_agent.py`, `qa_llm.py`) instead of being exposed as MCP Prompts.
 
 ### 2.3 How the Verification Agent's answers are checked (`verification_agent.py`)
 
@@ -114,6 +118,19 @@ The LLM picks one of five labels: Outdated, Contradiction, Ambiguous, Insufficie
 - `gemini-3.1-flash-lite` (the default in `kg_core.py`) is used for rule extraction, verification and Q&A, in the web demo and in every reported score. We spot-checked the extracted rules by hand: 99% correct.
 - We also tried `gemini-3.5-flash-lite`, because 3.1 kept returning 503 (overloaded) errors. With everything else the same, 3.5 scored 20/30 against 24/30 for 3.1, and on the four pairs where they differed, 3.5 got none right and 3.1 got all four. So we stayed on 3.1, and `run_pipeline.py` now skips a pair that hits a 503 so it can be re-run, instead of stopping the whole run.
 - Parsed documents, rules and saved results live in SQLite at `data/kg_store.sqlite`, which is created automatically.
+
+### 2.5 Updates after the Dec. 18 demo fair 12/18 之後的優化
+
+Reviewers at the demo fair asked four things. What we did about each:
+
+| Feedback | What we did |
+|---|---|
+| Why not just ask GPT? | Answered with data: one LLM prompt (System 1) got 19/30, our MCP multi-agent system (System 2) got 29/30 (see section 1) |
+| Support more languages | **English interface.** One switch at the top of the sidebar changes the menu, the Q&A page and the helper bot to English. English questions are translated to Chinese before searching. Answers are in English, but quotes stay in the original Chinese with a translation underneath, so `evidence_check` can still check every quote word for word |
+| Support teachers and staff, not only students | **Roles.** About me now has student / teacher / staff. `search_passages` only returns rules that apply to that role, and says so when there is no rule for it instead of using another role's rule. Also added grade correction (成績更正) as a Q&A subtopic |
+| Update rules with a crawler, not by hand | Not done yet; it is in our future work |
+
+We are also working on a faster document check (calling Gemini for several passage pairs at the same time). This README will be updated when it is finished.
 
 ---
 
@@ -157,19 +174,23 @@ On Windows, if Smart App Control blocks a DLL (pymupdf, grpc or jiter), run thin
 
 ## 4. Repository Structure 檔案結構
 
-| Path | Content |
-|---|---|
-| `app_system2.py` | Streamlit UI: document check, student Q&A, helper bot |
-| `system2.py` | MCP client and orchestrator for the web app |
-| `agents.py` | Retrieval, Extraction, Verification and Integration agents |
-| `verification_agent.py`, `verification_llm.py` | Verdict prompt and the code checks |
-| `qa_llm.py` | Student Q&A prompt and checks |
-| `kg_tools/` | MCP server and tools |
-| `run_pipeline.py`, `grade.py` | Batch evaluation and scoring |
-| `docs/真實規定`, `docs/模擬文件` | Document library: real FJU regulations (R) and mock notices (S) |
-| `docs/答案表與文件清單.xlsx` | Answer key (30 pairs) and document list |
-| `kg_core.py`, `app.py` | System 1, the midterm baseline |
-| `VERIFICATION_LOG.md` | System 1 failures and how System 2 fixes them |
+The code stays in the repository root instead of a `src/` folder. Moving it would break the imports in 33 files, the `python -m kg_tools.server` command and the relative paths to `docs/`. The table shows which file plays which part.
+
+| Path | Part | Content |
+|---|---|---|
+| `kg_tools/` | **MCP Server** | MCP server (`server.py`) and the 9 tools |
+| `system2.py` | **MCP Client** | MCP client and orchestrator for the web app |
+| `run_pipeline.py` | **MCP Client** | Same client, for batch evaluation |
+| `agents.py` | **Agents** | Retrieval, Extraction, Verification and Integration agents |
+| `verification_agent.py`, `verification_llm.py` | **Agents** | Verdict prompt and the code checks |
+| `qa_llm.py` | **Agents** | Student Q&A prompt, checks and English translation |
+| `app_system2.py` | **UI** | Streamlit UI: document check, student Q&A, helper bot, 中文 / English switch |
+| `grade.py` | Evaluation | Scoring against the answer key |
+| `docs/真實規定`, `docs/模擬文件` | Data | Document library: real FJU regulations (R) and mock notices (S) |
+| `docs/答案表與文件清單.xlsx` | Data | Answer key (30 pairs) and document list |
+| `docs/architecture.svg`, `.png` | Docs | Final architecture diagram (same as the poster, updates marked NEW) |
+| `kg_core.py`, `app.py` | Baseline | System 1, the midterm baseline |
+| `VERIFICATION_LOG.md` | Docs | System 1 failures and how System 2 fixes them |
 
 ---
 
@@ -177,8 +198,8 @@ On Windows, if Smart App Control blocks a DLL (pymupdf, grpc or jiter), run thin
 
 | 組員 | 學號 Student ID | 負責 Role |
 |---|---|---|
-| 廖珮君 | 413402356 | Web UI, verification rules and checks, README |
-| 歐耘卉 | 413402150 | MCP server and tools (incl. Q&A search), System 1 |
+| 廖珮君 | 413402356 | Web UI, verification rules and checks, English UI, README |
+| 歐耘卉 | 413402150 | MCP server and tools (incl. Q&A search), System 1, teacher/staff roles |
 | 彭詩媗 | 413402045 | Agent workflow, evaluation |
 | 胡廷安 | 411422340 | Test documents, poster, slides |
 
@@ -190,6 +211,7 @@ What each of us built:
 - Student Q&A answer prompt (`qa_llm.py`): cite passages, give next steps and who to ask, and only show old versions related to the question.
 - Evaluation: `grade.py` (automatic scoring against the answer key); reviewed the 30-pair answer key against the original PDFs; spot-checked the rule extraction results; fixed the swapped R1/R9 files.
 - Made the backend run on Windows (lazy-loaded dependencies, fallback when a DLL is blocked).
+- After the demo fair: the English interface (`app_system2.py`, `qa_llm.py`, `system2.py`): one switch for the whole Q&A page, sidebar and helper bot; English questions translated before searching; Chinese quotes kept with an English translation; tests for English mode.
 - This README, `VERIFICATION_LOG.md` and the architecture diagram.
 - Midterm: prepared the test documents (the mock notices S1–S8 and the first real regulations R1–R9) and the first 10-pair answer key.
 
@@ -202,6 +224,7 @@ What each of us built:
   - `search_passages`: the student Q&A search, with library sync, old versions listed separately and department / entry-year matching.
   - `save_result`, `get_result`, `list_results`: results stored in SQLite with history.
 - Topic tables for pairing, the LLM cache with file locking, and Gemini timeout handling.
+- After the demo fair: teacher and staff roles. About me has student / teacher / staff, `search_passages` matches rules by role, and grade correction (成績更正) was added as a Q&A subtopic.
 
 **彭詩媗**
 - Agent layer (`agents.py`): built the System 2 skeleton and the Retrieval, Extraction, Verification and Integration agents, first on real documents and then connected to the MCP tools. Agents pass passages and exception clauses to each other in a small packet.
